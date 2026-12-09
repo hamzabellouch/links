@@ -1440,7 +1440,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                                 containerColor = redditContainer,
                                 contentColor = redditContent,
                                 textColor = Color.White,
-                            ) { uriHandler.openUri("https://www.reddit.com") }
+                            ) { uriHandler.openUri("https://www.reddit.com/user/hamzabellouch") }
 
                             9 -> PreferencesHintCard(
                                 title = stringResource(id = R.string.bluesky),

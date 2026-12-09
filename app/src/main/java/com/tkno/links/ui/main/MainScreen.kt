@@ -3,6 +3,13 @@ package com.tkno.links.ui.main
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -54,13 +61,26 @@ fun MainScreen(
     }
 
     // Launch background update check on app startup
-    AppUpdater(isAutoUpdateEnabled = isAutoUpdateEnabled)
+    AppUpdater()
 
     val reorderableTabs = remember { mutableStateListOf(*loadNavOrder(prefs).toTypedArray()) }
     val defaultTab by remember { derivedStateOf { reorderableTabs.firstOrNull() ?: Tab.ShortUrl } }
     var currentTab by rememberSaveable { mutableStateOf(loadNavOrder(prefs).firstOrNull() ?: Tab.ShortUrl) }
     var pendingSecurityUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var isQrInputExpanded by rememberSaveable { mutableStateOf(false) }
+    var isQrBarsHiddenByScroll by rememberSaveable { mutableStateOf(false) }
+    var qrMode by rememberSaveable { mutableStateOf(QrMode.Scan) }
+    var selectedCustomQrType by rememberSaveable { mutableStateOf<QrCreateType?>(null) }
     val saveableStateHolder = rememberSaveableStateHolder()
+
+    LaunchedEffect(currentTab) {
+        if (currentTab != Tab.QrCode) {
+            isQrBarsHiddenByScroll = false
+            if (qrMode == QrMode.Costume && selectedCustomQrType == null) {
+                qrMode = QrMode.Scan
+            }
+        }
+    }
 
     LaunchedEffect(navigateToUpdate) {
         if (navigateToUpdate) {
@@ -74,9 +94,11 @@ fun MainScreen(
 
     val appBackground = MaterialTheme.colorScheme.background
 
+    val hideBottomBar = currentTab == Tab.QrCode && (isQrInputExpanded || selectedCustomQrType != null)
+
     Scaffold(
         bottomBar = {
-            if (useClassicTaskbar) {
+            if (useClassicTaskbar && !hideBottomBar) {
                 ClassicBottomBar(
                     selectedTab = currentTab,
                     onTabSelect = { currentTab = it },
@@ -88,14 +110,16 @@ fun MainScreen(
         containerColor = appBackground,
         modifier = modifier
     ) { paddingValues ->
+        val appliedPadding = PaddingValues(
+            top = paddingValues.calculateTopPadding(),
+            bottom = if (useClassicTaskbar && !hideBottomBar) paddingValues.calculateBottomPadding() else 0.dp
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(appBackground)
-                .padding(
-                    top = paddingValues.calculateTopPadding(),
-                    bottom = if (useClassicTaskbar) paddingValues.calculateBottomPadding() else 0.dp
-                )
+                .padding(appliedPadding)
+                .consumeWindowInsets(appliedPadding)
         ) {
             saveableStateHolder.SaveableStateProvider(currentTab) {
                 when (currentTab) {
@@ -108,7 +132,15 @@ fun MainScreen(
                         onNavigateToSecurity = { url ->
                             pendingSecurityUrl = url
                             currentTab = Tab.Security
-                        }
+                        },
+                        currentMode = qrMode,
+                        onModeChange = { qrMode = it },
+                        selectedCustomType = selectedCustomQrType,
+                        onSelectedCustomTypeChange = { selectedCustomQrType = it },
+                        isExpandedInput = isQrInputExpanded,
+                        onExpandedInputChange = { isQrInputExpanded = it },
+                        onCustomScrollBarsHiddenChange = { isQrBarsHiddenByScroll = it },
+                        useClassicTaskbar = useClassicTaskbar
                     )
                     Tab.Menu -> MenuScreen(
                         navigateToUpdate = navigateToUpdate,
@@ -119,14 +151,32 @@ fun MainScreen(
             }
 
             if (!useClassicTaskbar) {
-                FloatingBottomBar(
-                    selectedTab = currentTab,
-                    onTabSelect = { currentTab = it },
-                    reorderableTabs = reorderableTabs,
-                    hideLabels = hideLabels,
-                    animateIndicator = animateIndicator,
+                AnimatedVisibility(
+                    visible = !hideBottomBar && !(currentTab == Tab.QrCode && isQrBarsHiddenByScroll),
+                    enter = slideInVertically(
+                        animationSpec = spring(
+                            dampingRatio = 0.85f,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        initialOffsetY = { it }
+                    ) + fadeIn(),
+                    exit = slideOutVertically(
+                        animationSpec = spring(
+                            dampingRatio = 0.85f,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        targetOffsetY = { it }
+                    ) + fadeOut(),
                     modifier = Modifier.align(Alignment.BottomCenter)
-                )
+                ) {
+                    FloatingBottomBar(
+                        selectedTab = currentTab,
+                        onTabSelect = { currentTab = it },
+                        reorderableTabs = reorderableTabs,
+                        hideLabels = hideLabels,
+                        animateIndicator = animateIndicator,
+                    )
+                }
             }
         }
     }

@@ -95,6 +95,7 @@ object LinkResolver {
         val maxRedirects = 10
         val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
+        var shouldFallbackToGet = false
         try {
             while (redirects < maxRedirects) {
                 val urlObj = URI(currentUrl).toURL()
@@ -119,6 +120,12 @@ object LinkResolver {
                         } else {
                             break
                         }
+                    } else if (responseCode == HttpURLConnection.HTTP_FORBIDDEN ||
+                        responseCode == HttpURLConnection.HTTP_BAD_METHOD ||
+                        responseCode == HttpURLConnection.HTTP_NOT_IMPLEMENTED
+                    ) {
+                        shouldFallbackToGet = true
+                        break
                     } else {
                         break
                     }
@@ -126,52 +133,56 @@ object LinkResolver {
                     connection.disconnect()
                 }
             }
-            val formattedSource = if (trimmedInput.startsWith("http://") || trimmedInput.startsWith("https://")) {
-                trimmedInput
-            } else {
-                "https://$trimmedInput"
+            if (!shouldFallbackToGet) {
+                val formattedSource = if (trimmedInput.startsWith("http://") || trimmedInput.startsWith("https://")) {
+                    trimmedInput
+                } else {
+                    "https://$trimmedInput"
+                }
+                return@withContext Result.Success(destination = currentUrl, source = formattedSource)
             }
-            Result.Success(destination = currentUrl, source = formattedSource)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             e.printStackTrace()
-            // Fallback to GET request with followRedirects = true if HEAD fails or is blocked
+            shouldFallbackToGet = true
+        }
+
+        // Fallback to GET request with followRedirects = true if HEAD fails or is blocked
+        try {
+            val urlObj = URI(currentUrl).toURL()
+            val connection = urlObj.openConnection() as HttpURLConnection
             try {
-                val urlObj = URI(currentUrl).toURL()
-                val connection = urlObj.openConnection() as HttpURLConnection
-                try {
-                    connection.requestMethod = "GET"
-                    connection.connectTimeout = 5000
-                    connection.readTimeout = 5000
-                    connection.instanceFollowRedirects = true
-                    connection.setRequestProperty("User-Agent", userAgent)
-                    connection.connect()
-                    val finalUrl = connection.url.toString()
-                    val formattedSource = if (trimmedInput.startsWith("http://") || trimmedInput.startsWith("https://")) {
-                        trimmedInput
-                    } else {
-                        "https://$trimmedInput"
-                    }
-                    Result.Success(destination = finalUrl, source = formattedSource)
-                } finally {
-                    connection.disconnect()
-                }
-            } catch (ex: Exception) {
-                if (ex is kotlinx.coroutines.CancellationException) throw ex
-                ex.printStackTrace()
-                if (!isNetworkAvailable(context)) {
-                    Result.Error(messageResId = R.string.no_internet_error)
+                connection.requestMethod = "GET"
+                connection.connectTimeout = 5000
+                connection.readTimeout = 5000
+                connection.instanceFollowRedirects = true
+                connection.setRequestProperty("User-Agent", userAgent)
+                connection.connect()
+                val finalUrl = connection.url.toString()
+                val formattedSource = if (trimmedInput.startsWith("http://") || trimmedInput.startsWith("https://")) {
+                    trimmedInput
                 } else {
-                    val errorResId = when (ex) {
-                        is java.net.UnknownHostException -> R.string.cannot_resolve_domain
-                        is java.net.SocketTimeoutException -> R.string.connection_timeout
-                        else -> null
-                    }
-                    if (errorResId != null) {
-                        Result.Error(messageResId = errorResId)
-                    } else {
-                        Result.Error(fallbackMessage = ex.message ?: "Connection error")
-                    }
+                    "https://$trimmedInput"
+                }
+                Result.Success(destination = finalUrl, source = formattedSource)
+            } finally {
+                connection.disconnect()
+            }
+        } catch (ex: Exception) {
+            if (ex is kotlinx.coroutines.CancellationException) throw ex
+            ex.printStackTrace()
+            if (!isNetworkAvailable(context)) {
+                Result.Error(messageResId = R.string.no_internet_error)
+            } else {
+                val errorResId = when (ex) {
+                    is java.net.UnknownHostException -> R.string.cannot_resolve_domain
+                    is java.net.SocketTimeoutException -> R.string.connection_timeout
+                    else -> null
+                }
+                if (errorResId != null) {
+                    Result.Error(messageResId = errorResId)
+                } else {
+                    Result.Error(fallbackMessage = ex.message ?: "Connection error")
                 }
             }
         }

@@ -19,7 +19,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -44,6 +44,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tkno.links.ui.component.ConfirmButton
+import com.tkno.links.ui.component.DismissButton
 import com.tkno.links.util.VirusTotalScanner
 import kotlinx.coroutines.launch
 
@@ -100,9 +102,10 @@ fun SecurityScreen(
     // Top menu & dialog state
     var isMenuExpanded by remember { mutableStateOf(false) }
     var showApiKeyDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    var hasApiKey by remember { mutableStateOf(VirusTotalScanner.hasApiKey(context)) }
 
     val coroutineScope = rememberCoroutineScope()
-    val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val clipboardManager = LocalClipboardManager.current
     val focusManager = LocalFocusManager.current
@@ -158,6 +161,7 @@ fun SecurityScreen(
                     }
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 errorMessage = e.message ?: context.getString(R.string.unknown_error)
             } finally {
                 isLoading = false
@@ -183,7 +187,6 @@ fun SecurityScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(bottom = 96.dp)
                 .verticalScroll(rememberScrollState()),
@@ -193,7 +196,7 @@ fun SecurityScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 2.dp, bottom = 12.dp)
+                    .padding(top = 28.dp, bottom = 12.dp)
                     .height(48.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -208,15 +211,16 @@ fun SecurityScreen(
                 Box {
                     IconButton(onClick = { isMenuExpanded = true }) {
                         Icon(
-                            imageVector = Icons.Default.MoreVert,
+                            imageVector = Icons.Outlined.MoreVert,
                             contentDescription = "Options",
-                            tint = onSurface
+                            tint = textMuted
                         )
                     }
 
                     DropdownMenu(
                         expanded = isMenuExpanded,
-                        onDismissRequest = { isMenuExpanded = false }
+                        onDismissRequest = { isMenuExpanded = false },
+                        shape = RoundedCornerShape(16.dp),
                     ) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.virustotal_api_key)) },
@@ -228,7 +232,6 @@ fun SecurityScreen(
                                 Icon(
                                     imageVector = Icons.Default.VpnKey,
                                     contentDescription = null,
-                                    tint = softBlue
                                 )
                             }
                         )
@@ -329,43 +332,11 @@ fun SecurityScreen(
             // Results Section (Always visible)
             Spacer(modifier = Modifier.height(24.dp))
 
-            // Security Verdict Card
-            SecurityVerdictCard(report = report)
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Engine Statistics Breakdown Chips
-            SecurityStatsBreakdown(report = report)
-
-            // Categories / Tags (if available)
-            if (report != null && report!!.categories.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    report!!.categories.take(3).forEach { category ->
-                        SuggestionChip(
-                            onClick = {},
-                            label = {
-                                Text(
-                                    text = category,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        )
-                    }
-                }
-            }
-
-            // Guide card when no API key is configured
-            if (report == null && !VirusTotalScanner.hasApiKey(context)) {
-                Spacer(modifier = Modifier.height(24.dp))
+            // Security Verdict Card (or Set API Key card when no key is configured)
+            if (report == null && !hasApiKey) {
                 Card(
                     onClick = { showApiKeyDialog = true },
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
                     ),
@@ -397,6 +368,36 @@ fun SecurityScreen(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                             )
                         }
+                    }
+                }
+            } else {
+                SecurityVerdictCard(report = report)
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Engine Statistics Breakdown Chips
+            SecurityStatsBreakdown(report = report)
+
+            // Categories / Tags (if available)
+            if (report != null && report!!.categories.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    report!!.categories.take(3).forEach { category ->
+                        SuggestionChip(
+                            onClick = {},
+                            label = {
+                                Text(
+                                    text = category,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        )
                     }
                 }
             }
@@ -438,9 +439,13 @@ fun SecurityScreen(
     // VirusTotal API Key Dialog
     if (showApiKeyDialog) {
         ApiKeyConfigDialog(
-            onDismiss = { showApiKeyDialog = false },
+            onDismiss = {
+                showApiKeyDialog = false
+                hasApiKey = VirusTotalScanner.hasApiKey(context)
+            },
             onKeySaved = {
                 showApiKeyDialog = false
+                hasApiKey = VirusTotalScanner.hasApiKey(context)
                 if (errorMessage == context.getString(R.string.api_key_required)) {
                     errorMessage = null
                 }
@@ -528,14 +533,22 @@ private fun SecurityVerdictCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    style = if (report == null) {
+                        MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                    } else {
+                        MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                    },
                     color = contentColor
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(if (report == null) 2.dp else 4.dp))
                 Text(
                     text = description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = contentColor.copy(alpha = 0.9f)
+                    style = if (report == null) {
+                        MaterialTheme.typography.bodySmall
+                    } else {
+                        MaterialTheme.typography.bodyMedium
+                    },
+                    color = contentColor.copy(alpha = if (report == null) 0.8f else 0.9f)
                 )
             }
         }
@@ -792,6 +805,7 @@ private fun StatBadge(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ApiKeyConfigDialog(
     onDismiss: () -> Unit,
@@ -836,7 +850,7 @@ private fun ApiKeyConfigDialog(
                     label = { Text(stringResource(R.string.virustotal_api_key)) },
                     placeholder = { Text(stringResource(R.string.api_key_placeholder)) },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(50),
                     trailingIcon = {
                         if (currentKey.isNotEmpty()) {
                             IconButton(onClick = { currentKey = "" }) {
@@ -883,37 +897,38 @@ private fun ApiKeyConfigDialog(
             }
         },
         confirmButton = {
-            Button(
+            ConfirmButton(
+                text = stringResource(R.string.save),
                 onClick = {
                     val trimmed = currentKey.trim()
                     VirusTotalScanner.saveApiKey(context, trimmed)
                     Toast.makeText(context, context.getString(R.string.api_key_saved), Toast.LENGTH_SHORT).show()
                     onKeySaved()
-                }
-            ) {
-                Text(stringResource(R.string.save))
-            }
+                },
+            )
         },
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (VirusTotalScanner.hasApiKey(context)) {
-                    TextButton(
+                    DismissButton(
+                        text = stringResource(R.string.remove_api_key),
+                        icon = Icons.Outlined.Delete,
+                        contentColor = MaterialTheme.colorScheme.error,
                         onClick = {
                             VirusTotalScanner.clearApiKey(context)
                             currentKey = ""
                             Toast.makeText(context, context.getString(R.string.api_key_cleared), Toast.LENGTH_SHORT).show()
                             onDismiss()
-                        }
-                    ) {
-                        Text(
-                            text = stringResource(R.string.remove_api_key),
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
+                        },
+                    )
                 }
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.cancel))
-                }
+                DismissButton(
+                    text = stringResource(R.string.cancel),
+                    onClick = onDismiss,
+                )
             }
         }
     )

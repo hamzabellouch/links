@@ -4,17 +4,24 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -36,6 +43,7 @@ import androidx.compose.material.icons.rounded.SettingsApplications
 import androidx.compose.material.icons.rounded.ViewComfy
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -46,6 +54,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -53,9 +62,13 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import com.tkno.links.ui.icon.LocalFireDepartment
 import com.tkno.links.ui.icon.Policy
 import com.tkno.links.ui.icon.Report
@@ -63,7 +76,6 @@ import com.tkno.links.ui.icon.ArrowDownward
 import com.tkno.links.util.LanguageManager
 import com.tkno.links.util.RemoteLanguageItem
 import com.tkno.links.util.CustomLanguage
-import com.tkno.links.ui.icon.StarIcon
 import com.tkno.links.ui.svg.drawablevectors.DynamicColorImageVectors
 import com.tkno.links.ui.svg.drawablevectors.coder
 import androidx.compose.ui.text.font.FontWeight
@@ -72,7 +84,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tkno.links.R
 import com.tkno.links.ui.component.*
-import com.tkno.links.ui.page.AppUpdater
 import com.tkno.links.ui.page.WhatsNewDialog
 import com.tkno.links.ui.page.settings.BasePreferencePage
 import com.tkno.links.ui.page.settings.about.UpdatePage
@@ -180,6 +191,23 @@ fun MenuScreen(
 fun MainMenuList(
     onNavigateTo: (MenuSubScreen) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
+    var pendingSubScreen by remember { mutableStateOf<MenuSubScreen?>(null) }
+    var navigationJob by remember { mutableStateOf<Job?>(null) }
+
+    val navigateWithCapsule: (MenuSubScreen) -> Unit = { target ->
+        navigationJob?.cancel()
+        navigationJob = scope.launch {
+            try {
+                pendingSubScreen = target
+                delay(400) // Allow full capsule expansion animation to finish before navigating
+                onNavigateTo(target)
+            } finally {
+                pendingSubScreen = null
+            }
+        }
+    }
+
     Box(
         modifier = Modifier.fillMaxSize()
     ) {
@@ -187,14 +215,13 @@ fun MainMenuList(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(bottom = 104.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 12.dp)
+                    .padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 12.dp)
                     .height(48.dp),
                 horizontalArrangement = Arrangement.Start,
                 verticalAlignment = Alignment.CenterVertically
@@ -210,35 +237,161 @@ fun MainMenuList(
             Spacer(Modifier.height(8.dp))
 
             ProvideTextStyle(MaterialTheme.typography.labelLarge) {
-                NavigationDrawerItem(
-                    label = { Text(stringResource(id = R.string.settings)) },
-                    icon = { Icon(Icons.Outlined.Settings, null) },
-                    onClick = { onNavigateTo(MenuSubScreen.Settings) },
-                    selected = false,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
-                )
-                NavigationDrawerItem(
-                    label = { Text(stringResource(id = R.string.sponsor)) },
-                    icon = { Icon(Icons.Outlined.VolunteerActivism, null) },
-                    onClick = { onNavigateTo(MenuSubScreen.Sponsor) },
-                    selected = false,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
-                )
-                NavigationDrawerItem(
-                    label = { Text(stringResource(id = R.string.trouble_shooting)) },
-                    icon = { Icon(Icons.Outlined.BugReport, null) },
-                    onClick = { onNavigateTo(MenuSubScreen.Troubleshooting) },
-                    selected = false,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
-                )
-                NavigationDrawerItem(
-                    label = { Text(stringResource(id = R.string.about)) },
-                    icon = { Icon(Icons.Outlined.Info, null) },
-                    onClick = { onNavigateTo(MenuSubScreen.About) },
-                    selected = false,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
-                )
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val settingsSelected = pendingSubScreen == MenuSubScreen.Settings
+                    CapsuleNavigationDrawerItem(
+                        label = { Text(stringResource(id = R.string.settings)) },
+                        icon = {
+                            Icon(
+                                if (settingsSelected) Icons.Filled.Settings else Icons.Outlined.Settings,
+                                null
+                            )
+                        },
+                        onClick = { navigateWithCapsule(MenuSubScreen.Settings) },
+                        selected = settingsSelected,
+                    )
+
+                    val sponsorSelected = pendingSubScreen == MenuSubScreen.Sponsor
+                    CapsuleNavigationDrawerItem(
+                        label = { Text(stringResource(id = R.string.sponsor)) },
+                        icon = {
+                            Icon(
+                                if (sponsorSelected) Icons.Filled.VolunteerActivism
+                                else Icons.Outlined.VolunteerActivism,
+                                null
+                            )
+                        },
+                        onClick = { navigateWithCapsule(MenuSubScreen.Sponsor) },
+                        selected = sponsorSelected,
+                    )
+
+                    val troubleshootingSelected = pendingSubScreen == MenuSubScreen.Troubleshooting
+                    CapsuleNavigationDrawerItem(
+                        label = { Text(stringResource(id = R.string.trouble_shooting)) },
+                        icon = {
+                            Icon(
+                                if (troubleshootingSelected) Icons.Filled.BugReport
+                                else Icons.Outlined.BugReport,
+                                null
+                            )
+                        },
+                        onClick = { navigateWithCapsule(MenuSubScreen.Troubleshooting) },
+                        selected = troubleshootingSelected,
+                    )
+
+                    val aboutSelected = pendingSubScreen == MenuSubScreen.About
+                    CapsuleNavigationDrawerItem(
+                        label = { Text(stringResource(id = R.string.about)) },
+                        icon = {
+                            Icon(
+                                if (aboutSelected) Icons.Filled.Info else Icons.Outlined.Info,
+                                null
+                            )
+                        },
+                        onClick = { navigateWithCapsule(MenuSubScreen.About) },
+                        selected = aboutSelected,
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun CapsuleNavigationDrawerItem(
+    label: @Composable () -> Unit,
+    selected: Boolean,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val expansionFraction by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "capsuleExpansion",
+    )
+    val capsuleColor by animateColorAsState(
+        targetValue =
+            if (selected) MaterialTheme.colorScheme.secondaryContainer
+            else MaterialTheme.colorScheme.surfaceContainerHigh,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "capsuleColor",
+    )
+    val iconColor by animateColorAsState(
+        targetValue =
+            if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "iconColor",
+    )
+    val labelColor by animateColorAsState(
+        targetValue =
+            if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "labelColor",
+    )
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Layout(
+        content = {
+            Box(modifier = Modifier.clip(CircleShape).background(capsuleColor))
+            Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                CompositionLocalProvider(LocalContentColor provides iconColor) { icon() }
+            }
+            Box(contentAlignment = Alignment.CenterStart) {
+                CompositionLocalProvider(LocalContentColor provides labelColor) { label() }
+            }
+        },
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .clip(CircleShape)
+                .semantics { this.selected = selected }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Tab,
+                    onClick = onClick,
+                ),
+    ) { measurables, constraints ->
+        val totalWidth = constraints.maxWidth
+        val totalHeight = constraints.maxHeight
+        val startPadding = 16.dp.roundToPx()
+        val iconLabelGap = 12.dp.roundToPx()
+        val endCapsulePadding = 16.dp.roundToPx()
+        val endPadding = 24.dp.roundToPx()
+
+        val iconPlaceable = measurables[1].measure(Constraints())
+        val labelStartOffset = startPadding + iconPlaceable.width + iconLabelGap
+        val labelMaxWidth = (totalWidth - labelStartOffset - endPadding).coerceAtLeast(0)
+        val labelPlaceable = measurables[2].measure(Constraints(maxWidth = labelMaxWidth))
+
+        val unselectedStart = 0
+        val unselectedEnd =
+            (labelStartOffset + labelPlaceable.width + endCapsulePadding).coerceAtMost(totalWidth)
+
+        val capsuleStart = lerp(unselectedStart, 0, expansionFraction)
+        val capsuleEnd = lerp(unselectedEnd, totalWidth, expansionFraction)
+        val capsuleWidth = (capsuleEnd - capsuleStart).coerceAtLeast(0)
+
+        val capsulePlaceable =
+            measurables[0].measure(Constraints.fixed(width = capsuleWidth, height = totalHeight))
+
+        layout(totalWidth, totalHeight) {
+            capsulePlaceable.placeRelative(x = capsuleStart, y = 0)
+            iconPlaceable.placeRelative(
+                x = startPadding,
+                y = (totalHeight - iconPlaceable.height) / 2,
+            )
+            labelPlaceable.placeRelative(
+                x = labelStartOffset,
+                y = (totalHeight - labelPlaceable.height) / 2,
+            )
         }
     }
 }
@@ -292,7 +445,7 @@ fun GeneralSettingsPage(onNavigateBack: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("links_prefs", android.content.Context.MODE_PRIVATE) }
 
-    var showCostumeTab by remember { mutableStateOf(prefs.getBoolean("show_costume_tab", false)) }
+    var showCostumeTab by remember { mutableStateOf(prefs.getBoolean("show_costume_tab", true)) }
     var showZoomSlider by remember {
         mutableStateOf(
             if (prefs.contains("show_zoom_slider")) {
@@ -308,7 +461,7 @@ fun GeneralSettingsPage(onNavigateBack: () -> Unit) {
     DisposableEffect(prefs) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
             if (key == "show_costume_tab") {
-                showCostumeTab = p.getBoolean("show_costume_tab", false)
+                showCostumeTab = p.getBoolean("show_costume_tab", true)
             } else if (key == "show_zoom_slider") {
                 showZoomSlider = p.getBoolean("show_zoom_slider", false)
             }
@@ -763,28 +916,30 @@ fun LanguagesPage(onNavigateBack: () -> Unit) {
 
     val defaultLanguagesList = remember {
         listOf(
-            Triple("العربية", "ar", Locale.forLanguageTag("ar")),
             Triple("English", "en", Locale.ENGLISH),
+            Triple("العربية", "ar", Locale.forLanguageTag("ar")),
             Triple("Français", "fr", Locale.FRENCH),
         )
     }
 
     fun setAppLanguage(langTag: String, locale: Locale?) {
         selectedLangTag = langTag
-        prefs.edit().putString("app_language", langTag).apply()
+        prefs.edit().putString("app_language", langTag).commit()
 
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             val localeManager = context.getSystemService(android.content.Context.LOCALE_SERVICE) as? android.app.LocaleManager
             if (localeManager != null) {
-                val localeList = if (locale != null) android.os.LocaleList(locale) else android.os.LocaleList.getEmptyLocaleList()
+                val localeList = if (langTag == "system" || locale == null) {
+                    android.os.LocaleList.getEmptyLocaleList()
+                } else {
+                    val cleanTag = when {
+                        langTag.startsWith("b+") -> langTag.removePrefix("b+").replace('+', '-')
+                        else -> langTag
+                    }
+                    android.os.LocaleList.forLanguageTags(cleanTag)
+                }
                 localeManager.applicationLocales = localeList
             }
-        } else {
-            val config = context.resources.configuration
-            val targetLocale = locale ?: Locale.getDefault()
-            config.setLocale(targetLocale)
-            @Suppress("DEPRECATION")
-            context.resources.updateConfiguration(config, context.resources.displayMetrics)
         }
     }
 
@@ -844,25 +999,40 @@ fun LanguagesPage(onNavigateBack: () -> Unit) {
                     }
                 }
 
-                // 1. Suggested (System only)
+                // 1. Suggested (System default)
                 item {
                     PreferenceSubtitle(text = stringResource(id = R.string.suggested))
                 }
 
                 item {
+                    val effectiveLang = remember(selectedLangTag, refreshCustomTrigger) {
+                        LanguageManager.resolveEffectiveLanguageTag(context, "system")
+                    }
+                    val effectiveName = remember(effectiveLang) {
+                        when (effectiveLang) {
+                            "en" -> "English"
+                            "ar" -> "العربية"
+                            "fr" -> "Français"
+                            else -> {
+                                val custom = LanguageManager.loadCustomLanguage(context, effectiveLang)
+                                custom?.name ?: effectiveLang
+                            }
+                        }
+                    }
                     PreferenceSingleChoiceItem(
                         text = stringResource(id = R.string.follow_system),
+                        description = effectiveName,
                         selected = selectedLangTag == "system",
                         onClick = { setAppLanguage("system", null) },
                     )
                 }
 
-                // 2. Languages (Arabic, English, French)
+                // 2. Languages (English, Arabic, French)
                 item {
-                    PreferenceSubtitle(text = stringResource(id = R.string.languages))
+                    PreferenceSubtitle(text = stringResource(id = R.string.built_in_languages))
                 }
 
-                items(defaultLanguagesList) { (displayName, langTag, locale) ->
+                items(defaultLanguagesList, key = { it.second }) { (displayName, langTag, locale) ->
                     PreferenceSingleChoiceItem(
                         text = displayName,
                         selected = selectedLangTag == langTag,
@@ -876,7 +1046,7 @@ fun LanguagesPage(onNavigateBack: () -> Unit) {
                         PreferenceSubtitle(text = stringResource(id = R.string.downloaded_languages))
                     }
 
-                    items(installedCustomLanguages) { customLang ->
+                    items(installedCustomLanguages, key = { it.code }) { customLang ->
                         Surface(
                             onClick = {
                                 setAppLanguage(customLang.code, Locale.forLanguageTag(customLang.code))
@@ -909,6 +1079,9 @@ fun LanguagesPage(onNavigateBack: () -> Unit) {
                                     onClick = {
                                         LanguageManager.deleteCustomLanguage(context, customLang.code)
                                         refreshCustomTrigger++
+                                        if (selectedLangTag == customLang.code) {
+                                            selectedLangTag = "system"
+                                        }
                                         Toast.makeText(context, context.getString(R.string.language_deleted), Toast.LENGTH_SHORT).show()
                                     }
                                 ) {
@@ -961,6 +1134,20 @@ fun SponsorsPage(onNavigateBack: () -> Unit) {
     )
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var isStarred by remember { mutableStateOf(false) }
+    var isTransforming by remember { mutableStateOf(false) }
+
+    val containerColor by animateColorAsState(
+        targetValue = if (isStarred) Color(0xFFFFC107) else MaterialTheme.colorScheme.primary,
+        animationSpec = tween(durationMillis = 400),
+        label = "capsuleContainerColor",
+    )
+    val buttonContentColor by animateColorAsState(
+        targetValue = if (isStarred) Color(0xFF212121) else MaterialTheme.colorScheme.onPrimary,
+        animationSpec = tween(durationMillis = 400),
+        label = "capsuleContentColor",
+    )
 
     Scaffold(
         modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -978,103 +1165,122 @@ fun SponsorsPage(onNavigateBack: () -> Unit) {
                     navigationIcon = { BackButton { onNavigateBack() } },
                     scrollBehavior = scrollBehavior,
                     windowInsets = WindowInsets(0.dp),
+                    expandedHeight = TopAppBarDefaults.LargeAppBarExpandedHeight + 24.dp,
                 )
             }
         },
         content = { values ->
-            LazyVerticalGrid(
-                modifier = Modifier.padding(horizontal = 12.dp),
-                columns = GridCells.Fixed(12),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = values,
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        top = values.calculateTopPadding(),
+                        bottom = values.calculateBottomPadding() + 104.dp
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Surface(
-                        shape = CardDefaults.shape,
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp).fillMaxWidth()) {
-                            Text(
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Column(modifier = Modifier.padding(16.dp).fillMaxWidth()) {
+                        Text(
+                            modifier = Modifier
+                                .padding(bottom = 8.dp)
+                                .align(Alignment.CenterHorizontally),
+                            text = stringResource(id = R.string.msg_from_developer),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.developer_avatar),
+                                contentDescription = null,
                                 modifier = Modifier
-                                    .padding(bottom = 4.dp)
-                                    .align(Alignment.CenterHorizontally),
-                                text = stringResource(id = R.string.msg_from_developer),
-                                style = MaterialTheme.typography.labelLarge,
+                                    .size(48.dp)
+                                    .aspectRatio(1f, true)
+                                    .clip(CircleShape),
+                                contentScale = ContentScale.Crop,
                             )
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                                verticalAlignment = Alignment.Bottom,
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.developer_avatar),
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .aspectRatio(1f, true)
-                                        .clip(CircleShape),
-                                    contentScale = ContentScale.Crop,
+                            Column(modifier = Modifier.weight(1f)) {
+                                Conversation(
+                                    modifier = Modifier.padding(bottom = 12.dp),
+                                    text = stringResource(id = R.string.sponsor_msg),
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Conversation(
-                                        modifier = Modifier.padding(bottom = 12.dp),
-                                        text = stringResource(id = R.string.sponsor_msg),
-                                    )
-                                    Conversation(
-                                        modifier = Modifier,
-                                        text = stringResource(id = R.string.sponsor_msg2),
-                                    )
-                                }
+                                Conversation(
+                                    modifier = Modifier,
+                                    text = stringResource(id = R.string.sponsor_msg2),
+                                )
                             }
+                        }
 
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.End,
+                        ) {
                             Button(
                                 onClick = {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.sponsor_unavailable),
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                },
-                                contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                                modifier = Modifier.align(Alignment.End),
-                            ) {
-                                Icon(
-                                    modifier = Modifier
-                                        .padding(end = 8.dp)
-                                        .size(ButtonDefaults.IconSize),
-                                    imageVector = Icons.Outlined.VolunteerActivism,
-                                    contentDescription = null,
-                                )
-
-                                Text(text = stringResource(id = R.string.sponsor))
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            Button(
-                                onClick = {
-                                    uriHandler.openUri("https://github.com/hamzabellouch/links")
+                                    if (isStarred) {
+                                        uriHandler.openUri("https://github.com/hamzabellouch/links")
+                                    } else if (!isTransforming) {
+                                        isTransforming = true
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.sponsor_unavailable),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                        coroutineScope.launch {
+                                            delay(2000L)
+                                            isStarred = true
+                                            isTransforming = false
+                                        }
+                                    }
                                 },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFFFFC107),
-                                    contentColor = Color(0xFF212121),
+                                    containerColor = containerColor,
+                                    contentColor = buttonContentColor,
                                 ),
                                 contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                                modifier = Modifier.align(Alignment.End),
                             ) {
-                                Icon(
-                                    modifier = Modifier
-                                        .padding(end = 8.dp)
-                                        .size(ButtonDefaults.IconSize),
-                                    imageVector = StarIcon,
-                                    contentDescription = null,
-                                )
-
-                                Text(text = stringResource(id = R.string.star))
+                                AnimatedContent(
+                                    targetState = isStarred,
+                                    transitionSpec = {
+                                        (fadeIn(animationSpec = tween(300)) +
+                                            slideInVertically(animationSpec = tween(300)) { height ->
+                                                height
+                                            })
+                                            .togetherWith(
+                                                fadeOut(animationSpec = tween(300)) +
+                                                    slideOutVertically(animationSpec = tween(300)) { height ->
+                                                        -height
+                                                    }
+                                            )
+                                    },
+                                    label = "sponsorStarTransition",
+                                ) { starred ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            modifier = Modifier
+                                                .padding(end = 8.dp)
+                                                .size(ButtonDefaults.IconSize),
+                                            imageVector = if (starred) Icons.Outlined.StarBorder
+                                            else Icons.Outlined.VolunteerActivism,
+                                            contentDescription = null,
+                                        )
+                                        Text(
+                                            text = stringResource(
+                                                id = if (starred) R.string.star else R.string.sponsor
+                                            )
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1130,13 +1336,25 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
     val telegramContainer = if (isDark) Color(0xFF0F2C3D) else Color(0xFFE8F5FA)
     val telegramContent = if (isDark) Color(0xFF52B6E9) else Color(0xFF24A1DE)
 
+    val githubContainer = if (isDark) Color(0xFF161B22) else Color(0xFFF0F2F5)
+    val githubContent = if (isDark) Color(0xFFF0F6FC) else Color(0xFF24292F)
+
+    val threadsContainer = if (isDark) Color(0xFF181818) else Color(0xFFF4F4F4)
+    val threadsContent = if (isDark) Color(0xFFFFFFFF) else Color(0xFF101010)
+
+    val githubIoContainer = if (isDark) Color(0xFF0A2628) else Color(0xFFE6F7F8)
+    val githubIoContent = if (isDark) Color(0xFF2DD4BF) else Color(0xFF0F766E)
+
+    val googleContainer = if (isDark) Color(0xFF10263E) else Color(0xFFE8F0FE)
+    val googleContent = if (isDark) Color(0xFF669DF6) else Color(0xFF1A73E8)
+
     BasePreferencePage(
         title = stringResource(R.string.trouble_shooting),
         onBack = onNavigateBack,
     ) { padding ->
         LazyColumn(contentPadding = padding) {
             item {
-                val pagerState = rememberPagerState(initialPage = 0) { 11 }
+                val pagerState = rememberPagerState(initialPage = 0) { 15 }
                 Column(modifier = Modifier.fillMaxWidth()) {
                     HorizontalPager(
                         state = pagerState,
@@ -1241,32 +1459,72 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                                 contentColor = telegramContent,
                                 textColor = Color.White,
                             ) { uriHandler.openUri("https://t.me/hamzabellouch") }
+
+                            11 -> PreferencesHintCard(
+                                title = stringResource(id = R.string.github),
+                                icon = painterResource(id = R.drawable.ic_github),
+                                description = stringResource(id = R.string.github_desc),
+                                containerColor = githubContainer,
+                                contentColor = githubContent,
+                                textColor = Color.White,
+                            ) { uriHandler.openUri("https://github.com/hamzabellouch") }
+
+                            12 -> PreferencesHintCard(
+                                title = stringResource(id = R.string.threads),
+                                icon = painterResource(id = R.drawable.ic_threads),
+                                description = stringResource(id = R.string.threads_desc),
+                                containerColor = threadsContainer,
+                                contentColor = threadsContent,
+                                textColor = Color.White,
+                            ) { uriHandler.openUri("https://www.threads.com/hamzabellouch0") }
+
+                            13 -> PreferencesHintCard(
+                                title = stringResource(id = R.string.github_io),
+                                icon = painterResource(id = R.drawable.ic_globe),
+                                description = stringResource(id = R.string.github_io_desc),
+                                containerColor = githubIoContainer,
+                                contentColor = githubIoContent,
+                                textColor = Color.White,
+                            ) { uriHandler.openUri("https://hamzabellouch.github.io") }
+
+                            14 -> PreferencesHintCard(
+                                title = stringResource(id = R.string.google),
+                                icon = painterResource(id = R.drawable.ic_google),
+                                description = stringResource(id = R.string.google_desc),
+                                containerColor = googleContainer,
+                                contentColor = googleContent,
+                                textColor = Color.White,
+                            ) { uriHandler.openUri("https://profile.google/@hamzabellouch") }
                         }
                     }
                     Row(
                         modifier = Modifier
                             .align(Alignment.CenterHorizontally)
                             .padding(bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.Center,
                     ) {
-                        repeat(11) { pageIndex ->
-                            val isSelected = pagerState.currentPage == pageIndex
+                        repeat(15) { iteration ->
+                            val color = if (pagerState.currentPage == iteration) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
                             Box(
                                 modifier = Modifier
-                                    .size(if (isSelected) 8.dp else 6.dp)
+                                    .padding(2.dp)
                                     .clip(CircleShape)
-                                    .background(
-                                        if (isSelected) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.outlineVariant
-                                    )
+                                    .background(color)
+                                    .size(8.dp)
                             )
                         }
                     }
                 }
             }
             item {
-                OutlinedCard(modifier = Modifier.padding(16.dp)) {
+                OutlinedCard(
+                    modifier = Modifier.padding(16.dp),
+                    shape = RoundedCornerShape(20.dp),
+                ) {
                     PreferenceInfo(
                         modifier = Modifier,
                         text = stringResource(R.string.issue_tracker_hint),
@@ -1395,8 +1653,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
             },
             confirmButton = {},
             dismissButton = {
-                OutlinedButtonWithIcon(
-                    icon = Icons.Outlined.Cancel,
+                DismissButton(
                     text = stringResource(id = R.string.cancel),
                     onClick = { showReportDialog = false },
                 )
@@ -1408,8 +1665,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { showContactDialog = false },
             confirmButton = {
-                FilledButtonWithIcon(
-                    icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                ConfirmButton(
                     text = stringResource(id = R.string.proceed),
                     onClick = {
                         showContactDialog = false
@@ -1433,8 +1689,7 @@ fun TroubleShootingPage(onNavigateBack: () -> Unit) {
                 )
             },
             dismissButton = {
-                OutlinedButtonWithIcon(
-                    icon = Icons.Outlined.Cancel,
+                DismissButton(
                     text = stringResource(id = R.string.cancel),
                     onClick = { showContactDialog = false },
                 )
@@ -1484,13 +1739,10 @@ fun AboutPage(
         mutableStateOf(System.currentTimeMillis() < whatsNewDismissedUntil)
     }
 
-    // Launch background update check
-    AppUpdater(isAutoUpdateEnabled = isAutoUpdateEnabled)
-
     val versionName = try {
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.0.6-beta"
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.1.0-beta"
     } catch (e: Exception) {
-        "0.0.6-beta"
+        "0.1.0-beta"
     }
     val info = "App version: $versionName\nPackage name: ${context.packageName}\nDevice: Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})"
     val uriHandler = LocalUriHandler.current
@@ -1514,6 +1766,7 @@ fun AboutPage(
                     navigationIcon = { BackButton { onNavigateBack() } },
                     scrollBehavior = scrollBehavior,
                     windowInsets = WindowInsets(0.dp),
+                    expandedHeight = TopAppBarDefaults.LargeAppBarExpandedHeight + 24.dp,
                     actions = {
                         if (!isWhatsNewDismissed) {
                             Surface(
@@ -1695,7 +1948,10 @@ fun AboutPage(
     )
 
     if (showWhatsNewDialog) {
-        WhatsNewDialog(onDismissRequest = { showWhatsNewDialog = false })
+        WhatsNewDialog(
+            onDismissRequest = { showWhatsNewDialog = false },
+            versionName = versionName,
+        )
     }
 }
 
@@ -1704,14 +1960,21 @@ fun AboutPage(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreditsPage(onNavigateBack: () -> Unit) {
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
+        rememberTopAppBarState(),
+        canScroll = { true },
+    )
 
     val creditsList = remember {
         listOf(
             Triple("Android Jetpack", "Apache License, Version 2.0", "https://github.com/androidx/androidx"),
+            Triple("AndroidX CameraX", "Apache License, Version 2.0", "https://developer.android.com/training/camerax"),
+            Triple("AndroidX DocumentFile", "Apache License, Version 2.0", "https://developer.android.com/reference/androidx/documentfile/provider/DocumentFile"),
             Triple("Kotlin", "Apache License, Version 2.0", "https://kotlinlang.org/"),
+            Triple("Kotlinx Serialization", "Apache License, Version 2.0", "https://github.com/Kotlin/kotlinx.serialization"),
             Triple("Material Design 3", "Apache License, Version 2.0", "https://m3.material.io/"),
             Triple("Material Icons", "Apache License, Version 2.0", "https://fonts.google.com/icons"),
+            Triple("OkHttp", "Apache License, Version 2.0", "https://github.com/square/okhttp"),
             Triple("Accompanist", "Apache License, Version 2.0", "https://github.com/google/accompanist"),
             Triple("ZXing", "Apache License, Version 2.0", "https://github.com/zxing/zxing"),
             Triple("Noto Sans Arabic", "SIL Open Font License, Version 1.1", "https://fonts.google.com/noto/specimen/Noto+Sans+Arabic"),
@@ -1724,20 +1987,30 @@ fun CreditsPage(onNavigateBack: () -> Unit) {
     Scaffold(
         modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = stringResource(id = R.string.credits),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                navigationIcon = { BackButton { onNavigateBack() } },
-            )
+            val typography = MaterialTheme.typography
+            val overrideTypography = remember(typography) {
+                typography.copy(headlineMedium = typography.displaySmall)
+            }
+            MaterialTheme(typography = overrideTypography) {
+                LargeTopAppBar(
+                    title = { Text(text = stringResource(id = R.string.credits)) },
+                    navigationIcon = { BackButton { onNavigateBack() } },
+                    scrollBehavior = scrollBehavior,
+                    windowInsets = WindowInsets(0.dp),
+                    expandedHeight = TopAppBarDefaults.LargeAppBarExpandedHeight + 24.dp,
+                )
+            }
         },
         content = { padding ->
-            LazyColumn(modifier = Modifier.padding(padding)) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(scrollBehavior.nestedScrollConnection),
+                contentPadding = PaddingValues(
+                    top = padding.calculateTopPadding(),
+                    bottom = padding.calculateBottomPadding() + 104.dp
+                )
+            ) {
                 item {
                     Surface(
                         modifier = Modifier

@@ -37,8 +37,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -89,9 +91,10 @@ fun FloatingBottomBar(
     val density = LocalDensity.current
     val prefs = remember { context.getSharedPreferences("links_prefs", Context.MODE_PRIVATE) }
 
-    var draggingIndex by remember { mutableStateOf<Int?>(null) }
+    var draggingTab by remember { mutableStateOf<Tab?>(null) }
     var currentDragOffset by remember { mutableStateOf(0f) }
     var itemWidthPx by remember { mutableStateOf(0f) }
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     val activeColor = MaterialTheme.colorScheme.primary
     val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -181,13 +184,65 @@ fun FloatingBottomBar(
                     horizontalArrangement = Arrangement.spacedBy(itemSpacing),
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = horizontalPadding),
+                        .padding(horizontal = horizontalPadding)
+                        .pointerInput(Unit) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { offset ->
+                                    val stepPx = itemWidthPx
+                                    if (stepPx > 0f && reorderableTabs.isNotEmpty()) {
+                                        val totalRowWidth = size.width.toFloat()
+                                        val xFromStart = if (isRtl) totalRowWidth - offset.x else offset.x
+                                        val touchedIdx = (xFromStart / stepPx).toInt()
+                                        if (touchedIdx in 0 until reorderableTabs.size) {
+                                            draggingTab = reorderableTabs[touchedIdx]
+                                            currentDragOffset = 0f
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    draggingTab = null
+                                    currentDragOffset = 0f
+                                },
+                                onDragCancel = {
+                                    draggingTab = null
+                                    currentDragOffset = 0f
+                                },
+                                onDrag = { change, dragAmount ->
+                                    val activeTab = draggingTab ?: return@detectDragGesturesAfterLongPress
+                                    change.consume()
+                                    val activeIndex = reorderableTabs.indexOf(activeTab)
+                                    if (activeIndex == -1) return@detectDragGesturesAfterLongPress
+
+                                    val deltaX = if (isRtl) -dragAmount.x else dragAmount.x
+                                    currentDragOffset += deltaX
+
+                                    val threshold = if (itemWidthPx > 0f) itemWidthPx * 0.5f else 80f
+
+                                    if (currentDragOffset > threshold && activeIndex < reorderableTabs.size - 1) {
+                                        val temp = reorderableTabs[activeIndex]
+                                        reorderableTabs[activeIndex] = reorderableTabs[activeIndex + 1]
+                                        reorderableTabs[activeIndex + 1] = temp
+                                        currentDragOffset -= itemWidthPx
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        saveNavOrder(prefs, reorderableTabs)
+                                    } else if (currentDragOffset < -threshold && activeIndex > 0) {
+                                        val temp = reorderableTabs[activeIndex]
+                                        reorderableTabs[activeIndex] = reorderableTabs[activeIndex - 1]
+                                        reorderableTabs[activeIndex - 1] = temp
+                                        currentDragOffset += itemWidthPx
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        saveNavOrder(prefs, reorderableTabs)
+                                    }
+                                }
+                            )
+                        },
                 ) {
                     // 1. Render Reorderable Tabs (ShortUrl, Security, QrCode)
                     reorderableTabs.forEachIndexed { index, tab ->
                         val item = getTabItem(tab)
                         val isSelected = selectedTab == item.tab
-                        val isDragging = draggingIndex == index
+                        val isDragging = draggingTab == tab
                         val icon = if (isSelected) item.filledIcon else item.outlineIcon
                         val label = stringResource(item.labelRes)
 
@@ -226,7 +281,7 @@ fun FloatingBottomBar(
                                     .zIndex(if (isDragging) 10f else 1f)
                                     .graphicsLayer {
                                         if (isDragging) {
-                                            translationX = currentDragOffset
+                                            translationX = if (isRtl) -currentDragOffset else currentDragOffset
                                             scaleX = 1.12f
                                             scaleY = 1.12f
                                         }
@@ -236,48 +291,6 @@ fun FloatingBottomBar(
                                         indication = null,
                                     ) {
                                         onTabSelect(tab)
-                                    }
-                                    .pointerInput(tab, index) {
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = {
-                                                draggingIndex = index
-                                                currentDragOffset = 0f
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            },
-                                            onDragEnd = {
-                                                draggingIndex = null
-                                                currentDragOffset = 0f
-                                            },
-                                            onDragCancel = {
-                                                draggingIndex = null
-                                                currentDragOffset = 0f
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                val activeIndex = draggingIndex ?: return@detectDragGesturesAfterLongPress
-                                                currentDragOffset += dragAmount.x
-
-                                                val threshold = if (itemWidthPx > 0f) itemWidthPx * 0.5f else 80f
-
-                                                if (currentDragOffset > threshold && activeIndex < reorderableTabs.size - 1) {
-                                                    val temp = reorderableTabs[activeIndex]
-                                                    reorderableTabs[activeIndex] = reorderableTabs[activeIndex + 1]
-                                                    reorderableTabs[activeIndex + 1] = temp
-                                                    draggingIndex = activeIndex + 1
-                                                    currentDragOffset -= itemWidthPx
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    saveNavOrder(prefs, reorderableTabs)
-                                                } else if (currentDragOffset < -threshold && activeIndex > 0) {
-                                                    val temp = reorderableTabs[activeIndex]
-                                                    reorderableTabs[activeIndex] = reorderableTabs[activeIndex - 1]
-                                                    reorderableTabs[activeIndex - 1] = temp
-                                                    draggingIndex = activeIndex - 1
-                                                    currentDragOffset += itemWidthPx
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    saveNavOrder(prefs, reorderableTabs)
-                                                }
-                                            }
-                                        )
                                     },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -442,9 +455,10 @@ fun ClassicBottomBar(
     val haptic = LocalHapticFeedback.current
     val prefs = remember { context.getSharedPreferences("links_prefs", Context.MODE_PRIVATE) }
 
-    var draggingIndex by remember { mutableStateOf<Int?>(null) }
+    var draggingTab by remember { mutableStateOf<Tab?>(null) }
     var currentDragOffset by remember { mutableStateOf(0f) }
     var itemWidthPx by remember { mutableStateOf(0f) }
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     val activeColor = MaterialTheme.colorScheme.primary
     val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -462,12 +476,64 @@ fun ClassicBottomBar(
                     itemWidthPx = totalWidth / 4f
                 }
             }
+            .pointerInput(Unit) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { offset ->
+                        val stepPx = itemWidthPx
+                        if (stepPx > 0f && reorderableTabs.isNotEmpty()) {
+                            val totalWidth = size.width.toFloat()
+                            val xFromStart = if (isRtl) totalWidth - offset.x else offset.x
+                            val touchedIdx = (xFromStart / stepPx).toInt()
+                            if (touchedIdx in 0 until reorderableTabs.size) {
+                                draggingTab = reorderableTabs[touchedIdx]
+                                currentDragOffset = 0f
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        draggingTab = null
+                        currentDragOffset = 0f
+                    },
+                    onDragCancel = {
+                        draggingTab = null
+                        currentDragOffset = 0f
+                    },
+                    onDrag = { change, dragAmount ->
+                        val activeTab = draggingTab ?: return@detectDragGesturesAfterLongPress
+                        change.consume()
+                        val activeIndex = reorderableTabs.indexOf(activeTab)
+                        if (activeIndex == -1) return@detectDragGesturesAfterLongPress
+
+                        val deltaX = if (isRtl) -dragAmount.x else dragAmount.x
+                        currentDragOffset += deltaX
+
+                        val threshold = if (itemWidthPx > 0f) itemWidthPx * 0.5f else 80f
+
+                        if (currentDragOffset > threshold && activeIndex < reorderableTabs.size - 1) {
+                            val temp = reorderableTabs[activeIndex]
+                            reorderableTabs[activeIndex] = reorderableTabs[activeIndex + 1]
+                            reorderableTabs[activeIndex + 1] = temp
+                            currentDragOffset -= itemWidthPx
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            saveNavOrder(prefs, reorderableTabs)
+                        } else if (currentDragOffset < -threshold && activeIndex > 0) {
+                            val temp = reorderableTabs[activeIndex]
+                            reorderableTabs[activeIndex] = reorderableTabs[activeIndex - 1]
+                            reorderableTabs[activeIndex - 1] = temp
+                            currentDragOffset += itemWidthPx
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            saveNavOrder(prefs, reorderableTabs)
+                        }
+                    }
+                )
+            }
     ) {
         // 1. Render Reorderable Tabs
         reorderableTabs.forEachIndexed { index, tab ->
             val item = getTabItem(tab)
             val isSelected = selectedTab == item.tab
-            val isDragging = draggingIndex == index
+            val isDragging = draggingTab == tab
             val icon = if (isSelected) item.filledIcon else item.outlineIcon
             val label = stringResource(item.labelRes)
 
@@ -498,52 +564,10 @@ fun ClassicBottomBar(
                     .zIndex(if (isDragging) 10f else 1f)
                     .graphicsLayer {
                         if (isDragging) {
-                            translationX = currentDragOffset
+                            translationX = if (isRtl) -currentDragOffset else currentDragOffset
                             scaleX = 1.12f
                             scaleY = 1.12f
                         }
-                    }
-                    .pointerInput(tab, index) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = {
-                                draggingIndex = index
-                                currentDragOffset = 0f
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            },
-                            onDragEnd = {
-                                draggingIndex = null
-                                currentDragOffset = 0f
-                            },
-                            onDragCancel = {
-                                draggingIndex = null
-                                currentDragOffset = 0f
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                val activeIndex = draggingIndex ?: return@detectDragGesturesAfterLongPress
-                                currentDragOffset += dragAmount.x
-
-                                val threshold = if (itemWidthPx > 0f) itemWidthPx * 0.5f else 80f
-
-                                if (currentDragOffset > threshold && activeIndex < reorderableTabs.size - 1) {
-                                    val temp = reorderableTabs[activeIndex]
-                                    reorderableTabs[activeIndex] = reorderableTabs[activeIndex + 1]
-                                    reorderableTabs[activeIndex + 1] = temp
-                                    draggingIndex = activeIndex + 1
-                                    currentDragOffset -= itemWidthPx
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    saveNavOrder(prefs, reorderableTabs)
-                                } else if (currentDragOffset < -threshold && activeIndex > 0) {
-                                    val temp = reorderableTabs[activeIndex]
-                                    reorderableTabs[activeIndex] = reorderableTabs[activeIndex - 1]
-                                    reorderableTabs[activeIndex - 1] = temp
-                                    draggingIndex = activeIndex - 1
-                                    currentDragOffset += itemWidthPx
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    saveNavOrder(prefs, reorderableTabs)
-                                }
-                            }
-                        )
                     }
             )
         }

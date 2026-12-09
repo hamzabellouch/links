@@ -288,7 +288,11 @@ object VirusTotalScanner {
             val timeout = stats?.optInt("timeout", 0) ?: 0
 
             val reputation = attributes.optInt("reputation", 0)
-            val title = if (attributes.has("title")) attributes.optString("title") else null
+            val title = if (!attributes.isNull("title")) {
+                attributes.optString("title").takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
 
             val categoriesList = mutableListOf<String>()
             val catObj = attributes.optJSONObject("categories")

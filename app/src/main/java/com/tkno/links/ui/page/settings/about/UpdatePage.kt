@@ -1,37 +1,38 @@
 package com.tkno.links.ui.page.settings.about
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,7 +45,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,12 +62,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.tkno.links.R
 import com.tkno.links.ui.component.BackButton
 import com.tkno.links.ui.component.PreferenceInfo
 import com.tkno.links.ui.component.PreferenceSubtitle
 import com.tkno.links.ui.component.PreferenceSwitchWithContainer
+import com.tkno.links.ui.icon.FolderCheck2Icon
+import com.tkno.links.ui.icon.FolderDeleteIcon
 import com.tkno.links.ui.page.UpdateDialog
+import com.tkno.links.util.FileUtil
+import com.tkno.links.util.PRE_RELEASE
+import com.tkno.links.util.PreferenceUtil
 import com.tkno.links.util.UpdateUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -80,20 +89,15 @@ fun UpdatePage(onNavigateBack: () -> Unit, triggerUpdate: Boolean = false) {
         )
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val prefs = remember { context.getSharedPreferences("links_prefs", android.content.Context.MODE_PRIVATE) }
 
-    var autoUpdate by remember { mutableStateOf(prefs.getBoolean("auto_update_enabled", false)) }
-    var updateChannel by remember { mutableStateOf(prefs.getInt("update_channel", 0)) } // 0: STABLE, 1: PRE_RELEASE
-    var bellEnabled by remember { mutableStateOf(prefs.getBoolean("update_bell_enabled", true)) }
+    var autoUpdate by remember { mutableStateOf(PreferenceUtil.isAutoUpdateEnabled(context)) }
+    var updateChannel by remember { mutableIntStateOf(PreferenceUtil.getUpdateChannel(context)) }
 
-    val defaultDownloadPath = remember {
-        android.os.Environment.getExternalStoragePublicDirectory(
-            android.os.Environment.DIRECTORY_DOWNLOADS
-        ).absolutePath
+    val defaultDownloadDir = remember {
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
     }
-
     var customDir by remember {
-        mutableStateOf(prefs.getString("app_update_directory", defaultDownloadPath) ?: defaultDownloadPath)
+        mutableStateOf(PreferenceUtil.getAppUpdateDirectory(context))
     }
 
     val folderPickerLauncher =
@@ -104,73 +108,57 @@ fun UpdatePage(onNavigateBack: () -> Unit, triggerUpdate: Boolean = false) {
                 runCatching {
                     context.contentResolver.takePersistableUriPermission(uri, takeFlags)
                 }
-                val docDir = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)
-                val folderName = docDir?.name ?: uri.lastPathSegment ?: uri.toString()
-                val savedPath = uri.toString()
-
-                prefs.edit()
-                    .putString("app_update_directory_uri", savedPath)
-                    .putString("app_update_directory", folderName)
-                    .apply()
-
-                customDir = folderName
-                android.widget.Toast.makeText(context, "Update directory: $folderName", android.widget.Toast.LENGTH_SHORT).show()
+                val path = FileUtil.getRealPath(context, uri)
+                if (path.isNotBlank()) {
+                    PreferenceUtil.setAppUpdateDirectory(context, path)
+                    PreferenceUtil.setAppUpdateDirectoryUri(context, uri.toString())
+                    customDir = path
+                    Toast.makeText(
+                        context,
+                        "Update directory set to: $customDir",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
             }
         }
 
     val notificationPermissionLauncher =
         rememberLauncherForActivityResult(contract = ActivityResultContracts.RequestPermission()) { _ -> }
 
-    val hasInstallPermission = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.packageManager.canRequestPackageInstalls()
-        } else true
-    }
-
-    var autoInstallEnabled by remember {
-        mutableStateOf(prefs.getBoolean("auto_install_apk", false) && hasInstallPermission)
-    }
-
-    val installPermissionLauncher =
-        rememberLauncherForActivityResult(contract = ActivityResultContracts.StartActivityForResult()) {
-            val isGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.packageManager.canRequestPackageInstalls()
-            } else true
-            autoInstallEnabled = isGranted
-            prefs.edit().putBoolean("auto_install_apk", isGranted).apply()
-            if (isGranted) {
-                android.widget.Toast.makeText(
-                    context,
-                    context.getString(R.string.install_permission_granted),
-                    android.widget.Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-
     var release by remember { mutableStateOf(UpdateUtil.Release()) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
 
-    androidx.compose.runtime.LaunchedEffect(triggerUpdate) {
+    LaunchedEffect(triggerUpdate) {
         if (triggerUpdate && !isLoading) {
             scope.launch {
-                isLoading = true
                 runCatching {
-                    val includePrerelease = updateChannel == 1
+                    isLoading = true
                     val foundRelease = withContext(Dispatchers.IO) {
-                        UpdateUtil.checkForUpdate(context, includePrerelease = includePrerelease)
+                        val res = UpdateUtil.checkForUpdate(context)
+                        PreferenceUtil.recordAppUpdateCheckTime(context)
+                        res
                     }
                     if (foundRelease != null) {
                         release = foundRelease
                         showUpdateDialog = true
                     } else {
-                        android.widget.Toast.makeText(context, context.getString(R.string.app_up_to_date), android.widget.Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.app_up_to_date),
+                            Toast.LENGTH_SHORT,
+                        ).show()
                     }
+                    isLoading = false
                 }.onFailure {
                     it.printStackTrace()
-                    android.widget.Toast.makeText(context, context.getString(R.string.app_update_failed), android.widget.Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.check_update_failed),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    isLoading = false
                 }
-                isLoading = false
             }
         }
     }
@@ -179,100 +167,116 @@ fun UpdatePage(onNavigateBack: () -> Unit, triggerUpdate: Boolean = false) {
         modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             var menuExpanded by remember { mutableStateOf(false) }
-            LargeTopAppBar(
-                title = {
-                    Text(modifier = Modifier, text = stringResource(id = R.string.auto_update))
-                },
-                navigationIcon = { BackButton { onNavigateBack() } },
-                windowInsets = WindowInsets(0.dp),
-                actions = {
-                    IconButton(
-                        enabled = !autoUpdate,
-                        onClick = {
-                            val newBellState = !bellEnabled
-                            bellEnabled = newBellState
-                            prefs.edit().putBoolean("update_bell_enabled", newBellState).apply()
-                            if (newBellState && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                                if (androidx.core.content.ContextCompat.checkSelfPermission(
-                                        context,
-                                        android.Manifest.permission.POST_NOTIFICATIONS
-                                    ) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            val typography = MaterialTheme.typography
+            val overrideTypography = remember(typography) {
+                typography.copy(headlineMedium = typography.displaySmall)
+            }
+            MaterialTheme(typography = overrideTypography) {
+                LargeTopAppBar(
+                    title = {
+                        Text(modifier = Modifier, text = stringResource(id = R.string.auto_update))
+                    },
+                    navigationIcon = { BackButton { onNavigateBack() } },
+                    windowInsets = WindowInsets(0.dp),
+                    expandedHeight = TopAppBarDefaults.LargeAppBarExpandedHeight + 24.dp,
+                    actions = {
+                        var bellEnabled by remember {
+                            mutableStateOf(PreferenceUtil.isUpdateBellEnabled(context))
+                        }
+                        IconButton(
+                            onClick = {
+                                bellEnabled = !bellEnabled
+                                PreferenceUtil.setUpdateBellEnabled(context, bellEnabled)
+                                if (bellEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    if (
+                                        ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.POST_NOTIFICATIONS,
+                                        ) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        notificationPermissionLauncher.launch(
+                                            Manifest.permission.POST_NOTIFICATIONS
+                                        )
+                                    }
                                 }
+                            },
+                            enabled = !autoUpdate,
+                            modifier = Modifier.alpha(if (autoUpdate) 0.38f else 1f),
+                        ) {
+                            Icon(
+                                imageVector =
+                                    if (bellEnabled) Icons.Outlined.NotificationsActive
+                                    else Icons.Outlined.NotificationsOff,
+                                contentDescription = "Toggle Update Notifications",
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { menuExpanded = true }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MoreVert,
+                                    contentDescription = "More actions",
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                                shape = RoundedCornerShape(16.dp),
+                            ) {
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector =
+                                                if (customDir.isNotBlank()) FolderCheck2Icon
+                                                else Icons.Outlined.Folder,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    text = { Text("Set Directory") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        folderPickerLauncher.launch(null)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = FolderDeleteIcon,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                    },
+                                    text = {
+                                        Text(
+                                            text = "Reset Directory",
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        PreferenceUtil.setAppUpdateDirectory(context, "")
+                                        PreferenceUtil.setAppUpdateDirectoryUri(context, "")
+                                        customDir = ""
+                                        Toast.makeText(
+                                            context,
+                                            "Update directory reset to default",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    },
+                                )
                             }
                         }
-                    ) {
-                        Icon(
-                            imageVector = if (autoUpdate || bellEnabled) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff,
-                            contentDescription = "Toggle Update Notifications",
-                            modifier = Modifier.alpha(if (autoUpdate) 0.38f else 1f),
-                        )
-                    }
-                    Box {
-                        IconButton(onClick = { menuExpanded = true }) {
-                            Icon(
-                                imageVector = Icons.Outlined.MoreVert,
-                                contentDescription = "More actions",
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
-                        ) {
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.InstallMobile,
-                                        contentDescription = null,
-                                    )
-                                },
-                                trailingIcon = {
-                                    Checkbox(
-                                        checked = autoInstallEnabled,
-                                        onCheckedChange = null,
-                                    )
-                                },
-                                text = { Text(stringResource(id = R.string.auto_install_update)) },
-                                onClick = {
-                                    if (!autoInstallEnabled) {
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-                                            val intent = Intent(
-                                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                                Uri.parse("package:${context.packageName}")
-                                            )
-                                            installPermissionLauncher.launch(intent)
-                                        } else {
-                                            autoInstallEnabled = true
-                                            prefs.edit().putBoolean("auto_install_apk", true).apply()
-                                        }
-                                    } else {
-                                        autoInstallEnabled = false
-                                        prefs.edit().putBoolean("auto_install_apk", false).apply()
-                                    }
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Folder,
-                                        contentDescription = null,
-                                    )
-                                },
-                                text = { Text(stringResource(id = R.string.update_directory)) },
-                                onClick = {
-                                    menuExpanded = false
-                                    folderPickerLauncher.launch(null)
-                                },
-                            )
-                        }
-                    }
-                },
-                scrollBehavior = scrollBehavior,
-            )
+                    },
+                    scrollBehavior = scrollBehavior,
+                )
+            }
         },
         content = { paddings ->
-            LazyColumn(modifier = Modifier.padding(paddings)) {
+            LazyColumn(
+                contentPadding = PaddingValues(
+                    top = paddings.calculateTopPadding(),
+                    bottom = paddings.calculateBottomPadding() + 104.dp,
+                )
+            ) {
                 item {
                     PreferenceSwitchWithContainer(
                         title = stringResource(id = R.string.enable_auto_update),
@@ -280,7 +284,7 @@ fun UpdatePage(onNavigateBack: () -> Unit, triggerUpdate: Boolean = false) {
                         isChecked = autoUpdate,
                     ) {
                         autoUpdate = !autoUpdate
-                        prefs.edit().putBoolean("auto_update_enabled", autoUpdate).apply()
+                        PreferenceUtil.setAutoUpdateEnabled(context, autoUpdate)
                     }
                 }
                 item {
@@ -291,32 +295,24 @@ fun UpdatePage(onNavigateBack: () -> Unit, triggerUpdate: Boolean = false) {
                 }
                 item {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                        modifier =
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        // Stable
+                        // Stable (Official release) - Faded and disabled
                         Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    updateChannel = 0
-                                    prefs.edit().putInt("update_channel", 0).apply()
-                                }
-                                .padding(vertical = 8.dp),
+                            modifier = Modifier.weight(1f).alpha(0.38f).padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            RadioButton(
-                                selected = updateChannel == 0,
-                                onClick = {
-                                    updateChannel = 0
-                                    prefs.edit().putInt("update_channel", 0).apply()
-                                },
-                            )
+                            RadioButton(selected = false, onClick = null, enabled = false)
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
                                 Text(
                                     text = stringResource(id = R.string.stable),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    style =
+                                        MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Bold
+                                        ),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
@@ -327,29 +323,32 @@ fun UpdatePage(onNavigateBack: () -> Unit, triggerUpdate: Boolean = false) {
                             }
                         }
 
-                        // Beta (early access)
+                        // Beta (Get new features) - Selectable and active
                         Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    updateChannel = 1
-                                    prefs.edit().putInt("update_channel", 1).apply()
-                                }
-                                .padding(vertical = 8.dp),
+                            modifier =
+                                Modifier.weight(1f)
+                                    .clickable {
+                                        updateChannel = PRE_RELEASE
+                                        PreferenceUtil.setUpdateChannel(context, PRE_RELEASE)
+                                    }
+                                    .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RadioButton(
-                                selected = updateChannel == 1,
+                                selected = updateChannel == PRE_RELEASE,
                                 onClick = {
-                                    updateChannel = 1
-                                    prefs.edit().putInt("update_channel", 1).apply()
+                                    updateChannel = PRE_RELEASE
+                                    PreferenceUtil.setUpdateChannel(context, PRE_RELEASE)
                                 },
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
                                 Text(
                                     text = stringResource(id = R.string.beta),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    style =
+                                        MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Bold
+                                        ),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
@@ -367,30 +366,43 @@ fun UpdatePage(onNavigateBack: () -> Unit, triggerUpdate: Boolean = false) {
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         ProgressIndicatorButton(
-                            modifier = Modifier.padding(horizontal = 24.dp).padding(top = 6.dp).padding(bottom = 12.dp),
+                            modifier =
+                                Modifier.padding(horizontal = 24.dp)
+                                    .padding(top = 6.dp)
+                                    .padding(bottom = 12.dp),
                             text = stringResource(id = R.string.check_for_updates),
                             icon = Icons.Outlined.Update,
                             isLoading = isLoading,
                         ) {
                             if (!isLoading) {
                                 scope.launch {
-                                    isLoading = true
                                     runCatching {
-                                        val includePrerelease = updateChannel == 1
+                                        isLoading = true
                                         val foundRelease = withContext(Dispatchers.IO) {
-                                            UpdateUtil.checkForUpdate(context, includePrerelease = includePrerelease)
+                                            val res = UpdateUtil.checkForUpdate(context)
+                                            PreferenceUtil.recordAppUpdateCheckTime(context)
+                                            res
                                         }
                                         if (foundRelease != null) {
                                             release = foundRelease
                                             showUpdateDialog = true
                                         } else {
-                                            android.widget.Toast.makeText(context, context.getString(R.string.app_up_to_date), android.widget.Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.app_up_to_date),
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
                                         }
+                                        isLoading = false
                                     }.onFailure {
                                         it.printStackTrace()
-                                        android.widget.Toast.makeText(context, context.getString(R.string.app_update_failed), android.widget.Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.check_update_failed),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                        isLoading = false
                                     }
-                                    isLoading = false
                                 }
                             }
                         }
@@ -400,7 +412,7 @@ fun UpdatePage(onNavigateBack: () -> Unit, triggerUpdate: Boolean = false) {
                 item {
                     PreferenceInfo(
                         modifier = Modifier.padding(horizontal = 4.dp),
-                        text = stringResource(id = R.string.pre_release_desc),
+                        text = stringResource(id = R.string.update_channel_desc),
                     )
                 }
             }

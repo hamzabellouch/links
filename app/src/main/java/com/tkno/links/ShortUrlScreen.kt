@@ -87,6 +87,7 @@ fun ShortUrlScreen() {
                     }
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 errorMessage = e.message ?: context.getString(R.string.unknown_error)
             } finally {
                 isLoading = false
@@ -103,7 +104,6 @@ fun ShortUrlScreen() {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(bottom = 96.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -111,7 +111,7 @@ fun ShortUrlScreen() {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 2.dp, bottom = 12.dp)
+                    .padding(top = 28.dp, bottom = 12.dp)
                     .height(48.dp),
                 horizontalArrangement = Arrangement.Start,
                 verticalAlignment = Alignment.CenterVertically

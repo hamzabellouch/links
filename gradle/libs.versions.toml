@@ -1,15 +1,15 @@
 [versions]
-androidGradlePlugin = "9.4.1"
+androidGradlePlugin = "9.5.3"
 androidxCore = "1.19.1"
 androidxActivity = "1.13.0"
-androidxComposeBom = "2026.09.00"
-kotlinxSerializationJson = "1.11.0"
+androidxComposeBom = "2026.12.00"
+kotlinxSerializationJson = "1.13.0"
 junit = "4.13.2"
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 zxing = "3.5.4"
-androidxCamera = "1.6.2"
+androidxCamera = "1.7.0"
 accompanist = "0.37.3"
-okhttp = "5.5.0"
+okhttp = "5.5.1"
 
 
 [libraries]

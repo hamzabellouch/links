@@ -13,6 +13,7 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.multi.qrcode.QRCodeMultiReader
 import kotlinx.coroutines.Dispatchers
@@ -26,8 +27,24 @@ data class PdfQrResult(
 
 object PdfQrDecoder {
 
+    private val ALL_SUPPORTED_FORMATS = listOf(
+        BarcodeFormat.QR_CODE,
+        BarcodeFormat.AZTEC,
+        BarcodeFormat.DATA_MATRIX,
+        BarcodeFormat.PDF_417,
+        BarcodeFormat.EAN_8,
+        BarcodeFormat.EAN_13,
+        BarcodeFormat.UPC_A,
+        BarcodeFormat.UPC_E,
+        BarcodeFormat.CODE_39,
+        BarcodeFormat.CODE_93,
+        BarcodeFormat.CODE_128,
+        BarcodeFormat.ITF,
+        BarcodeFormat.CODABAR
+    )
+
     /**
-     * Decodes QR codes from a given Bitmap. Returns all unique QR codes found in the bitmap.
+     * Decodes all supported QR codes and 1D/2D barcodes from a given Bitmap.
      */
     fun decodeQrsFromBitmap(bitmap: Bitmap): List<String> {
         val results = mutableListOf<String>()
@@ -39,8 +56,14 @@ object PdfQrDecoder {
         val source = RGBLuminanceSource(width, height, pixels)
         val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
 
-        val hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+        val qrOnlyHints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
             put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
+            put(DecodeHintType.TRY_HARDER, java.lang.Boolean.TRUE)
+            put(DecodeHintType.CHARACTER_SET, "UTF-8")
+        }
+
+        val allFormatHints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+            put(DecodeHintType.POSSIBLE_FORMATS, ALL_SUPPORTED_FORMATS)
             put(DecodeHintType.TRY_HARDER, java.lang.Boolean.TRUE)
             put(DecodeHintType.CHARACTER_SET, "UTF-8")
         }
@@ -48,7 +71,7 @@ object PdfQrDecoder {
         // 1. Try multi-reader first to capture all QR codes if there are multiple on the page
         try {
             val multiReader = QRCodeMultiReader()
-            val multiResults = multiReader.decodeMultiple(binaryBitmap, hints)
+            val multiResults = multiReader.decodeMultiple(binaryBitmap, qrOnlyHints)
             for (res in multiResults) {
                 val text = res.text?.trim()
                 if (!text.isNullOrEmpty() && !results.contains(text)) {
@@ -57,16 +80,31 @@ object PdfQrDecoder {
             }
         } catch (_: Exception) {}
 
-        // 2. If multi-reader found nothing, try standard single reader fallback
+        // 2. If multi-reader found nothing, try MultiFormatReader across all 1D/2D formats
         if (results.isEmpty()) {
-            try {
-                val singleReader = MultiFormatReader().apply { setHints(hints) }
-                val singleResult = singleReader.decode(binaryBitmap)
-                val text = singleResult.text?.trim()
-                if (!text.isNullOrEmpty()) {
-                    results.add(text)
+            val singleReader = MultiFormatReader().apply { setHints(allFormatHints) }
+            val candidates = buildList {
+                add(binaryBitmap)
+                add(BinaryBitmap(GlobalHistogramBinarizer(source)))
+                if (source.isRotateSupported) {
+                    val rotated = source.rotateCounterClockwise()
+                    add(BinaryBitmap(HybridBinarizer(rotated)))
+                    add(BinaryBitmap(GlobalHistogramBinarizer(rotated)))
                 }
-            } catch (_: Exception) {}
+            }
+            for (candidate in candidates) {
+                try {
+                    val singleResult = singleReader.decode(candidate)
+                    val text = singleResult.text?.trim()
+                    if (!text.isNullOrEmpty()) {
+                        results.add(text)
+                        break
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    singleReader.reset()
+                }
+            }
         }
 
         return results
@@ -133,15 +171,39 @@ object PdfQrDecoder {
 
     /**
      * Decodes a QR code from an Image URI.
+     * Downscales overly large images before decoding to avoid OutOfMemoryError.
      */
     suspend fun decodeQrFromImageUri(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
         try {
+            val boundsOptions = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOptions)
+            }
+
+            var inSampleSize = 1
+            val maxDim = 2048
+            if (boundsOptions.outWidth > maxDim || boundsOptions.outHeight > maxDim) {
+                val halfWidth = boundsOptions.outWidth / 2
+                val halfHeight = boundsOptions.outHeight / 2
+                while ((halfWidth / inSampleSize) >= maxDim && (halfHeight / inSampleSize) >= maxDim) {
+                    inSampleSize *= 2
+                }
+            }
+
+            val decodeOptions = BitmapFactory.Options().apply {
+                this.inSampleSize = inSampleSize
+            }
             val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
+                BitmapFactory.decodeStream(stream, null, decodeOptions)
             } ?: return@withContext null
 
-            val codes = decodeQrsFromBitmap(bitmap)
-            try { bitmap.recycle() } catch (_: Exception) {}
+            val codes = try {
+                decodeQrsFromBitmap(bitmap)
+            } finally {
+                try { bitmap.recycle() } catch (_: Exception) {}
+            }
             codes.firstOrNull()
         } catch (e: Exception) {
             null

@@ -37,6 +37,11 @@ class ScanHistoryManagerTest {
         assertTrue(lines[2].contains("Text"))
         assertTrue(lines[2].contains("\"Text with, comma and \"\"quotes\"\"\""))
         assertTrue(lines[2].endsWith(",No"))
+
+        val parsed = ScanHistoryManager.parseCsvOrTxtContent(csv)
+        assertEquals(2, parsed.size)
+        assertEquals("https://google.com", parsed[0])
+        assertEquals("Text with, comma and \"quotes\"", parsed[1])
     }
 
     @Test

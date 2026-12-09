@@ -6,8 +6,8 @@ The following versions of Links are currently supported with security, privacy, 
 
 | Version       | Supported          |
 | ------------- | ------------------ |
-| + 0.0.6-beta  | :white_check_mark: |
-| < 0.0.6-beta  | :x:                |
+| + 1.0.0-beta  | :white_check_mark: |
+| < 1.0.0-beta  | :x:                |
 
 
 

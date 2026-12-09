@@ -9,11 +9,15 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +36,9 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.OpenInFull
+import androidx.compose.material.icons.outlined.CloseFullscreen
+import androidx.compose.ui.text.style.TextDirection
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
 import android.provider.Settings
@@ -39,11 +46,16 @@ import android.os.Bundle
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -60,7 +72,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -70,6 +85,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
@@ -80,6 +97,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.res.stringResource
 import com.tkno.links.R
+import com.tkno.links.ui.component.ConfirmButton
+import com.tkno.links.ui.component.DismissButton
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -107,7 +126,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Description
@@ -124,6 +143,21 @@ import com.tkno.links.ui.component.BackButton
 import com.tkno.links.util.PdfQrDecoder
 import com.tkno.links.util.PdfQrResult
 import kotlinx.coroutines.launch
+
+private fun isRtlText(text: String): Boolean {
+    for (ch in text) {
+        when (Character.getDirectionality(ch)) {
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT,
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC,
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT_EMBEDDING,
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT_OVERRIDE -> return true
+            Character.DIRECTIONALITY_LEFT_TO_RIGHT,
+            Character.DIRECTIONALITY_LEFT_TO_RIGHT_EMBEDDING,
+            Character.DIRECTIONALITY_LEFT_TO_RIGHT_OVERRIDE -> return false
+        }
+    }
+    return false
+}
 
 fun decodeQrFromUri(context: Context, uri: Uri): String? {
     return try {
@@ -376,6 +410,14 @@ object ScanHistoryManager {
         return current
     }
 
+    fun setFavorites(context: Context, ids: Set<String>, isFavorite: Boolean): List<ScanHistoryItem> {
+        val current = getHistoryItems(context).map { item ->
+            if (item.id in ids) item.copy(isFavorite = isFavorite) else item
+        }
+        saveHistoryItems(context, current)
+        return current
+    }
+
     fun deleteHistoryItem(context: Context, id: String): List<ScanHistoryItem> {
         val current = getHistoryItems(context).toMutableList()
         current.removeAll { it.id == id }
@@ -600,6 +642,83 @@ object ScanHistoryManager {
         return items
     }
 
+    fun parseCsvFields(line: String): List<String> {
+        val fields = mutableListOf<String>()
+        val sb = StringBuilder()
+        var inQuotes = false
+        var i = 0
+        while (i < line.length) {
+            val c = line[i]
+            if (inQuotes) {
+                if (c == '"') {
+                    if (i + 1 < line.length && line[i + 1] == '"') {
+                        sb.append('"')
+                        i++
+                    } else {
+                        inQuotes = false
+                    }
+                } else {
+                    sb.append(c)
+                }
+            } else {
+                when (c) {
+                    '"' -> inQuotes = true
+                    ',' -> {
+                        fields.add(sb.toString().trim())
+                        sb.clear()
+                    }
+                    else -> sb.append(c)
+                }
+            }
+            i++
+        }
+        fields.add(sb.toString().trim())
+        return fields
+    }
+
+    fun parseCsvOrTxtContent(content: String): List<String> {
+        val items = mutableListOf<String>()
+        val lines = content.lines().map { it.trim() }.filter { it.isNotBlank() }
+        for (line in lines) {
+            if (line.equals("Index,Type,Date,Content,Favorite", ignoreCase = true) ||
+                line.equals("Index,Content", ignoreCase = true) ||
+                line.equals("Index,Scanned Content", ignoreCase = true) ||
+                line.equals("#,Content", ignoreCase = true) ||
+                line.equals("Content", ignoreCase = true) ||
+                line.equals("Scanned Content", ignoreCase = true)) {
+                continue
+            }
+
+            val fields = parseCsvFields(line)
+            if (fields.size >= 5 && fields[0].toIntOrNull() != null) {
+                val extracted = fields[3]
+                if (extracted.isNotBlank()) {
+                    items.add(extracted)
+                }
+                continue
+            }
+
+            if (fields.size == 2 && fields[0].toIntOrNull() != null) {
+                val extracted = fields[1]
+                if (extracted.isNotBlank() &&
+                    !extracted.equals("content", ignoreCase = true) &&
+                    !extracted.equals("scanned content", ignoreCase = true)) {
+                    items.add(extracted)
+                }
+                continue
+            }
+
+            var item = line
+            if (item.startsWith("\"") && item.endsWith("\"") && item.length >= 2) {
+                item = item.substring(1, item.length - 1).replace("\"\"", "\"")
+            }
+            if (item.isNotBlank()) {
+                items.add(item)
+            }
+        }
+        return items
+    }
+
     fun importHistoryFromUri(context: Context, uri: Uri): Int {
         return try {
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return 0
@@ -613,33 +732,7 @@ object ScanHistoryManager {
                 if (jsonItems.isNotEmpty()) {
                     items.addAll(jsonItems)
                 } else {
-                    val lines = content.lines().map { it.trim() }.filter { it.isNotBlank() }
-                    for (line in lines) {
-                        val csvMatch = Regex("""^\d+\s*,\s*\"?(.*?)\"?$""").matchEntire(line)
-                        if (csvMatch != null) {
-                            val extracted = csvMatch.groupValues[1].replace("\"\"", "\"").trim()
-                            if (extracted.isNotBlank() &&
-                                !extracted.equals("content", ignoreCase = true) &&
-                                !extracted.equals("scanned content", ignoreCase = true)) {
-                                items.add(extracted)
-                                continue
-                            }
-                        }
-                        if (line.equals("Index,Content", ignoreCase = true) ||
-                            line.equals("Index,Scanned Content", ignoreCase = true) ||
-                            line.equals("#,Content", ignoreCase = true) ||
-                            line.equals("Content", ignoreCase = true) ||
-                            line.equals("Scanned Content", ignoreCase = true)) {
-                            continue
-                        }
-                        var item = line
-                        if (item.startsWith("\"") && item.endsWith("\"") && item.length >= 2) {
-                            item = item.substring(1, item.length - 1).replace("\"\"", "\"")
-                        }
-                        if (item.isNotBlank()) {
-                            items.add(item)
-                        }
-                    }
+                    items.addAll(parseCsvOrTxtContent(content))
                 }
             }
 
@@ -653,18 +746,17 @@ object ScanHistoryManager {
         val items = mutableListOf<String>()
         try {
             val sharedStrings = mutableListOf<String>()
-            val bais = java.io.ByteArrayInputStream(bytes)
-            val zis = java.util.zip.ZipInputStream(bais)
-            var entry = zis.nextEntry
             val files = mutableMapOf<String, ByteArray>()
-            while (entry != null) {
-                val name = entry.name
-                val out = java.io.ByteArrayOutputStream()
-                zis.copyTo(out)
-                files[name] = out.toByteArray()
-                entry = zis.nextEntry
+            java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val name = entry.name
+                    val out = java.io.ByteArrayOutputStream()
+                    zis.copyTo(out)
+                    files[name] = out.toByteArray()
+                    entry = zis.nextEntry
+                }
             }
-            zis.close()
 
             val sharedXmlBytes = files["xl/sharedStrings.xml"]
             if (sharedXmlBytes != null) {
@@ -807,7 +899,7 @@ object ScanHistoryManager {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ScanHistoryPage(
     historyList: List<ScanHistoryItem>,
@@ -824,6 +916,7 @@ fun ScanHistoryPage(
 
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var expandedIds by remember { mutableStateOf(setOf<String>()) }
     var isFavoritesFilterActive by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var menuState by remember { mutableStateOf(HistoryMenuState.Root) }
@@ -896,8 +989,39 @@ fun ScanHistoryPage(
         modifier = Modifier.fillMaxSize(),
         containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
-                title = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 28.dp, bottom = 12.dp)
+                    .height(48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (isSelectionMode) {
+                        IconButton(
+                            onClick = {
+                                isSelectionMode = false
+                                selectedIds = emptySet()
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.cancel),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    } else {
+                        BackButton(onClick = onBack)
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
                     if (isSelectionMode) {
                         Text(
                             text = if (selectedIds.isEmpty()) {
@@ -917,27 +1041,9 @@ fun ScanHistoryPage(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                },
-                navigationIcon = {
-                    if (isSelectionMode) {
-                        IconButton(
-                            onClick = {
-                                isSelectionMode = false
-                                selectedIds = emptySet()
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.cancel),
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    } else {
-                        BackButton(onClick = onBack)
-                    }
-                },
-                actions = {
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     if (isSelectionMode) {
                         val allDisplayedIds = displayedList.map { it.id }.toSet()
                         val isAllSelected = displayedList.isNotEmpty() && selectedIds.containsAll(allDisplayedIds)
@@ -956,6 +1062,36 @@ fun ScanHistoryPage(
                                 imageVector = if (isAllSelected) Icons.Outlined.Deselect else Icons.Outlined.SelectAll,
                                 contentDescription = if (isAllSelected) stringResource(R.string.deselect_all) else stringResource(R.string.select_all),
                                 tint = softBlue,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+
+                        // Favorite / Unfavorite Selected
+                        val allSelectedAreFavorites = selectedIds.isNotEmpty() &&
+                            displayedList.filter { it.id in selectedIds }.all { it.isFavorite }
+                        IconButton(
+                            onClick = {
+                                if (selectedIds.isNotEmpty()) {
+                                    val updated = ScanHistoryManager.setFavorites(
+                                        context = context,
+                                        ids = selectedIds,
+                                        isFavorite = !allSelectedAreFavorites
+                                    )
+                                    onHistoryUpdated(updated)
+                                    isSelectionMode = false
+                                    selectedIds = emptySet()
+                                }
+                            },
+                            enabled = selectedIds.isNotEmpty()
+                        ) {
+                            Icon(
+                                imageVector = if (allSelectedAreFavorites) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                contentDescription = stringResource(R.string.filter_favorites),
+                                tint = if (selectedIds.isNotEmpty()) {
+                                    if (allSelectedAreFavorites) Color(0xFFFF5252) else softBlue
+                                } else {
+                                    textMuted.copy(alpha = 0.4f)
+                                },
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -993,29 +1129,12 @@ fun ScanHistoryPage(
                             Icon(
                                 imageVector = if (isFavoritesFilterActive) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                                 contentDescription = stringResource(R.string.filter_favorites),
-                                tint = if (isFavoritesFilterActive) Color(0xFFFF5252) else softBlue,
+                                tint = if (isFavoritesFilterActive) Color(0xFFFF5252) else textMuted,
                                 modifier = Modifier.size(24.dp)
                             )
                         }
 
-                        // 2. Delete Icon (Trash) -> Activates Selection Mode
-                        if (historyList.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    isSelectionMode = true
-                                    selectedIds = emptySet()
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Delete,
-                                    contentDescription = stringResource(R.string.delete_item),
-                                    tint = softBlue,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-
-                        // 3. Three-dots Menu
+                        // 2. Three-dots Menu
                         Box {
                             IconButton(
                                 onClick = {
@@ -1024,9 +1143,9 @@ fun ScanHistoryPage(
                                 }
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.MoreVert,
+                                    imageVector = Icons.Outlined.MoreVert,
                                     contentDescription = stringResource(R.string.more_options),
-                                    tint = softBlue,
+                                    tint = textMuted,
                                     modifier = Modifier.size(24.dp)
                                 )
                             }
@@ -1037,7 +1156,7 @@ fun ScanHistoryPage(
                                     menuExpanded = false
                                     menuState = HistoryMenuState.Root
                                 },
-                                modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainer)
+                                shape = RoundedCornerShape(16.dp),
                             ) {
                                 when (menuState) {
                                     HistoryMenuState.Root -> {
@@ -1045,14 +1164,12 @@ fun ScanHistoryPage(
                                             text = {
                                                 Text(
                                                     text = stringResource(R.string.export_history),
-                                                    color = MaterialTheme.colorScheme.onSurface
                                                 )
                                             },
                                             leadingIcon = {
                                                 Icon(
                                                     imageVector = Icons.Outlined.FileDownload,
                                                     contentDescription = null,
-                                                    tint = softBlue,
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             },
@@ -1074,14 +1191,12 @@ fun ScanHistoryPage(
                                             text = {
                                                 Text(
                                                     text = stringResource(R.string.import_history),
-                                                    color = MaterialTheme.colorScheme.onSurface
                                                 )
                                             },
                                             leadingIcon = {
                                                 Icon(
                                                     imageVector = Icons.Outlined.FileUpload,
                                                     contentDescription = null,
-                                                    tint = softBlue,
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             },
@@ -1107,14 +1222,12 @@ fun ScanHistoryPage(
                                                 Text(
                                                     text = stringResource(R.string.export_as),
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onSurface
                                                 )
                                             },
                                             leadingIcon = {
                                                 Icon(
                                                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                                     contentDescription = "Back",
-                                                    tint = softBlue,
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             },
@@ -1132,14 +1245,12 @@ fun ScanHistoryPage(
                                             text = {
                                                 Text(
                                                     text = stringResource(R.string.format_txt),
-                                                    color = MaterialTheme.colorScheme.onSurface
                                                 )
                                             },
                                             leadingIcon = {
                                                 Icon(
                                                     imageVector = Icons.Outlined.Description,
                                                     contentDescription = null,
-                                                    tint = softBlue,
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             },
@@ -1156,14 +1267,12 @@ fun ScanHistoryPage(
                                             text = {
                                                 Text(
                                                     text = stringResource(R.string.format_csv),
-                                                    color = MaterialTheme.colorScheme.onSurface
                                                 )
                                             },
                                             leadingIcon = {
                                                 Icon(
                                                     imageVector = Icons.Outlined.TableChart,
                                                     contentDescription = null,
-                                                    tint = softBlue,
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             },
@@ -1180,14 +1289,12 @@ fun ScanHistoryPage(
                                             text = {
                                                 Text(
                                                     text = stringResource(R.string.format_json),
-                                                    color = MaterialTheme.colorScheme.onSurface
                                                 )
                                             },
                                             leadingIcon = {
                                                 Icon(
                                                     imageVector = Icons.Outlined.Code,
                                                     contentDescription = null,
-                                                    tint = softBlue,
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             },
@@ -1204,14 +1311,12 @@ fun ScanHistoryPage(
                                             text = {
                                                 Text(
                                                     text = stringResource(R.string.format_xlsx),
-                                                    color = MaterialTheme.colorScheme.onSurface
                                                 )
                                             },
                                             leadingIcon = {
                                                 Icon(
                                                     imageVector = Icons.Outlined.GridOn,
                                                     contentDescription = null,
-                                                    tint = softBlue,
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             },
@@ -1228,11 +1333,8 @@ fun ScanHistoryPage(
                             }
                         }
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent
-                )
-            )
+                }
+            }
         }
     ) { padding ->
         Column(
@@ -1293,28 +1395,39 @@ fun ScanHistoryPage(
                         item(key = "card_$date") {
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, borderGrey),
                                 shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     itemsInGroup.forEachIndexed { index, item ->
                                         val isSelected = isSelectionMode && selectedIds.contains(item.id)
+                                        val isExpanded = expandedIds.contains(item.id)
 
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .then(
-                                                    if (isSelectionMode) {
-                                                        Modifier.clickable {
+                                                .animateContentSize()
+                                                .combinedClickable(
+                                                    onClick = {
+                                                        if (isSelectionMode) {
                                                             selectedIds = if (selectedIds.contains(item.id)) {
                                                                 selectedIds - item.id
                                                             } else {
                                                                 selectedIds + item.id
                                                             }
+                                                        } else {
+                                                            expandedIds = if (expandedIds.contains(item.id)) {
+                                                                expandedIds - item.id
+                                                            } else {
+                                                                expandedIds + item.id
+                                                            }
                                                         }
-                                                    } else {
-                                                        Modifier
+                                                    },
+                                                    onLongClick = {
+                                                        if (!isSelectionMode) {
+                                                            isSelectionMode = true
+                                                            selectedIds = setOf(item.id)
+                                                        }
                                                     }
                                                 )
                                                 .background(
@@ -1325,13 +1438,13 @@ fun ScanHistoryPage(
                                         ) {
                                             // Leading badge / icon:
                                             // When selected: pale blue background circle with a soft blue checkmark.
-                                            // Otherwise: normal T (for text) or Link icon (for URL).
+                                            // Otherwise: page background color circle with Wi-Fi / Link icon, #, or T.
                                             Surface(
                                                 shape = CircleShape,
                                                 color = if (isSelected) {
                                                     softBlue.copy(alpha = 0.22f)
                                                 } else {
-                                                    MaterialTheme.colorScheme.surfaceVariant
+                                                    MaterialTheme.colorScheme.background
                                                 },
                                                 border = if (isSelected) {
                                                     androidx.compose.foundation.BorderStroke(1.5.dp, softBlue.copy(alpha = 0.7f))
@@ -1390,7 +1503,7 @@ fun ScanHistoryPage(
                                                 )
                                                 Text(
                                                     text = timeFormatter.format(java.util.Date(item.timestamp)),
-                                                    color = textMuted,
+                                                    color = softBlue,
                                                     fontSize = 12.sp,
                                                     modifier = Modifier.padding(top = 1.dp, bottom = 2.dp)
                                                 )
@@ -1413,7 +1526,7 @@ fun ScanHistoryPage(
                                                                     color = MaterialTheme.colorScheme.onSurface,
                                                                     fontSize = 13.sp,
                                                                     fontWeight = FontWeight.Medium,
-                                                                    maxLines = 1,
+                                                                    maxLines = if (isExpanded) Int.MAX_VALUE else 1,
                                                                     overflow = TextOverflow.Ellipsis
                                                                 )
                                                             }
@@ -1428,7 +1541,7 @@ fun ScanHistoryPage(
                                                                     text = if (wifiInfo.password.isNotEmpty()) wifiInfo.password else stringResource(R.string.none),
                                                                     color = textMuted,
                                                                     fontSize = 13.sp,
-                                                                    maxLines = 1,
+                                                                    maxLines = if (isExpanded) Int.MAX_VALUE else 1,
                                                                     overflow = TextOverflow.Ellipsis
                                                                 )
                                                             }
@@ -1443,7 +1556,7 @@ fun ScanHistoryPage(
                                                                     text = wifiInfo.type,
                                                                     color = textMuted,
                                                                     fontSize = 13.sp,
-                                                                    maxLines = 1,
+                                                                    maxLines = if (isExpanded) Int.MAX_VALUE else 1,
                                                                     overflow = TextOverflow.Ellipsis
                                                                 )
                                                             }
@@ -1454,7 +1567,7 @@ fun ScanHistoryPage(
                                                             color = textMuted,
                                                             fontSize = 14.sp,
                                                             lineHeight = 20.sp,
-                                                            maxLines = 3,
+                                                            maxLines = if (isExpanded) Int.MAX_VALUE else 3,
                                                             overflow = TextOverflow.Ellipsis
                                                         )
                                                     }
@@ -1464,7 +1577,7 @@ fun ScanHistoryPage(
                                                         color = textMuted,
                                                         fontSize = 14.sp,
                                                         lineHeight = 20.sp,
-                                                        maxLines = 3,
+                                                        maxLines = if (isExpanded) Int.MAX_VALUE else 3,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
@@ -1497,7 +1610,7 @@ fun ScanHistoryPage(
                                                         modifier = Modifier.size(36.dp)
                                                     ) {
                                                         Icon(
-                                                            imageVector = Icons.Default.MoreVert,
+                                                            imageVector = Icons.Outlined.MoreVert,
                                                             contentDescription = "More",
                                                             tint = textMuted,
                                                             modifier = Modifier.size(20.dp)
@@ -1507,13 +1620,13 @@ fun ScanHistoryPage(
                                                     DropdownMenu(
                                                         expanded = itemMenuExpanded,
                                                         onDismissRequest = { itemMenuExpanded = false },
-                                                        modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainer)
+                                                        shape = RoundedCornerShape(16.dp),
                                                     ) {
                                                         val wifiInfo = if (item.isWifi) parseWifiQr(item.content) else null
 
                                                         DropdownMenuItem(
-                                                            text = { Text(stringResource(R.string.copy), color = MaterialTheme.colorScheme.onSurface) },
-                                                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, tint = softBlue, modifier = Modifier.size(20.dp)) },
+                                                            text = { Text(stringResource(R.string.copy)) },
+                                                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                                             onClick = {
                                                                 itemMenuExpanded = false
                                                                 val textToCopy = if (wifiInfo != null) {
@@ -1532,8 +1645,8 @@ fun ScanHistoryPage(
                                                         )
 
                                                         DropdownMenuItem(
-                                                            text = { Text(stringResource(R.string.share), color = MaterialTheme.colorScheme.onSurface) },
-                                                            leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null, tint = softBlue, modifier = Modifier.size(20.dp)) },
+                                                            text = { Text(stringResource(R.string.share)) },
+                                                            leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                                             onClick = {
                                                                 itemMenuExpanded = false
                                                                 val textToShare = if (wifiInfo != null) {
@@ -1556,8 +1669,8 @@ fun ScanHistoryPage(
 
                                                         if (wifiInfo != null) {
                                                             DropdownMenuItem(
-                                                                text = { Text(stringResource(R.string.connect), color = MaterialTheme.colorScheme.onSurface) },
-                                                                leadingIcon = { Icon(Icons.Default.Wifi, contentDescription = null, tint = softBlue, modifier = Modifier.size(20.dp)) },
+                                                                text = { Text(stringResource(R.string.connect)) },
+                                                                leadingIcon = { Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                                                 onClick = {
                                                                     itemMenuExpanded = false
                                                                     connectToWifi(context, wifiInfo)
@@ -1567,8 +1680,8 @@ fun ScanHistoryPage(
 
                                                         if (item.isUrl) {
                                                             DropdownMenuItem(
-                                                                text = { Text(stringResource(R.string.open), color = MaterialTheme.colorScheme.onSurface) },
-                                                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, tint = softBlue, modifier = Modifier.size(20.dp)) },
+                                                                text = { Text(stringResource(R.string.open)) },
+                                                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                                                 onClick = {
                                                                     itemMenuExpanded = false
                                                                     try {
@@ -1585,8 +1698,8 @@ fun ScanHistoryPage(
                                                             )
 
                                                             DropdownMenuItem(
-                                                                text = { Text(stringResource(R.string.check_security), color = MaterialTheme.colorScheme.onSurface) },
-                                                                leadingIcon = { Icon(Icons.Filled.Security, contentDescription = null, tint = softBlue, modifier = Modifier.size(20.dp)) },
+                                                                text = { Text(stringResource(R.string.check_security)) },
+                                                                leadingIcon = { Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                                                 onClick = {
                                                                     itemMenuExpanded = false
                                                                     onNavigateToSecurity(item.content)
@@ -1634,16 +1747,24 @@ enum class QrMode {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalPermissionsApi::class)
 @Composable
 fun QrCodeScreen(
-    onNavigateToSecurity: (String) -> Unit = {}
+    onNavigateToSecurity: (String) -> Unit = {},
+    currentMode: QrMode = QrMode.Scan,
+    onModeChange: (QrMode) -> Unit = {},
+    selectedCustomType: QrCreateType? = null,
+    onSelectedCustomTypeChange: (QrCreateType?) -> Unit = {},
+    isExpandedInput: Boolean = false,
+    onExpandedInputChange: (Boolean) -> Unit = {},
+    onCustomScrollBarsHiddenChange: (Boolean) -> Unit = {},
+    useClassicTaskbar: Boolean = false
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("links_prefs", android.content.Context.MODE_PRIVATE) }
-    var showCostumeTab by remember { mutableStateOf(prefs.getBoolean("show_costume_tab", false)) }
+    var showCostumeTab by remember { mutableStateOf(prefs.getBoolean("show_costume_tab", true)) }
 
     DisposableEffect(prefs) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
             if (key == "show_costume_tab") {
-                showCostumeTab = p.getBoolean("show_costume_tab", false)
+                showCostumeTab = p.getBoolean("show_costume_tab", true)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -1652,16 +1773,15 @@ fun QrCodeScreen(
         }
     }
 
-    var currentMode by remember { mutableStateOf(QrMode.Scan) }
-
     LaunchedEffect(showCostumeTab) {
         if (!showCostumeTab && currentMode == QrMode.Costume) {
-            currentMode = QrMode.Scan
+            onModeChange(QrMode.Scan)
         }
     }
 
-    var selectedHistoryItem by remember { mutableStateOf<String?>(null) }
-    var isHistoryPageOpen by remember { mutableStateOf(false) }
+    var selectedHistoryItem by rememberSaveable { mutableStateOf<String?>(null) }
+    var isHistoryPageOpen by rememberSaveable { mutableStateOf(false) }
+    val modeSaveableStateHolder = rememberSaveableStateHolder()
 
     var historyItems by remember { mutableStateOf(ScanHistoryManager.getHistoryItems(context)) }
 
@@ -1670,8 +1790,76 @@ fun QrCodeScreen(
     val textMuted = MaterialTheme.colorScheme.onSurfaceVariant
     val onSurface = MaterialTheme.colorScheme.onSurface
 
+    val isExpandedActive = isExpandedInput && currentMode == QrMode.Generate && !isHistoryPageOpen
+    val customQrScrollState = rememberScrollState()
+    val generateQrScrollState = rememberScrollState()
+    var isModeBarVisible by remember { mutableStateOf(true) }
+    val density = LocalDensity.current
+    val scrollHideThresholdPx = remember(density) { with(density) { 10.dp.toPx() }.toInt() }
+
+    LaunchedEffect(currentMode, selectedCustomType, isHistoryPageOpen) {
+        isModeBarVisible = true
+    }
+
+    val hideBarsOnCustomScroll =
+        !isHistoryPageOpen && selectedCustomType == null && currentMode == QrMode.Costume && !isModeBarVisible
+
+    LaunchedEffect(hideBarsOnCustomScroll) {
+        onCustomScrollBarsHiddenChange(hideBarsOnCustomScroll)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            onCustomScrollBarsHiddenChange(false)
+        }
+    }
+
+    val activeScrollState = when (currentMode) {
+        QrMode.Generate -> generateQrScrollState
+        QrMode.Costume -> customQrScrollState
+        QrMode.Scan -> null
+    }
+
+    LaunchedEffect(activeScrollState, currentMode, scrollHideThresholdPx) {
+        if (activeScrollState == null) return@LaunchedEffect
+        var previousScroll = activeScrollState.value
+        var accumulatedDelta = 0
+        snapshotFlow { activeScrollState.value }
+            .collect { currentScroll ->
+                if (currentScroll <= 0) {
+                    isModeBarVisible = true
+                    accumulatedDelta = 0
+                } else {
+                    val delta = currentScroll - previousScroll
+                    if (delta != 0) {
+                        accumulatedDelta = if ((delta > 0 && accumulatedDelta < 0) || (delta < 0 && accumulatedDelta > 0)) {
+                            delta
+                        } else {
+                            accumulatedDelta + delta
+                        }
+                        if (accumulatedDelta > scrollHideThresholdPx) {
+                            isModeBarVisible = false
+                            accumulatedDelta = 0
+                        } else if (accumulatedDelta < -scrollHideThresholdPx) {
+                            isModeBarVisible = true
+                            accumulatedDelta = 0
+                        }
+                    }
+                }
+                previousScroll = currentScroll
+            }
+    }
+
     BackHandler(enabled = isHistoryPageOpen) {
         isHistoryPageOpen = false
+    }
+
+    BackHandler(enabled = selectedCustomType != null) {
+        onSelectedCustomTypeChange(null)
+    }
+
+    BackHandler(enabled = isExpandedActive) {
+        onExpandedInputChange(false)
     }
 
     Box(
@@ -1690,97 +1878,115 @@ fun QrCodeScreen(
                 onNavigateToSecurity = onNavigateToSecurity,
                 onBack = { isHistoryPageOpen = false }
             )
+        } else if (selectedCustomType != null) {
+            CustomQrTypeFormScreen(
+                type = selectedCustomType,
+                softBlue = softBlue,
+                borderGrey = borderGrey,
+                textMuted = textMuted,
+                onBack = { onSelectedCustomTypeChange(null) }
+            )
         } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 20.dp)
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(bottom = 96.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp, bottom = 12.dp)
-                        .height(48.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = when (currentMode) {
-                            QrMode.Scan -> stringResource(R.string.scan_qr_code)
-                            QrMode.Generate -> stringResource(R.string.qr_code_generator)
-                            QrMode.Costume -> stringResource(R.string.costume_qr_code)
-                        },
-                        color = onSurface,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    if (currentMode == QrMode.Scan) {
-                        IconButton(
-                            onClick = {
-                                historyItems = ScanHistoryManager.getHistoryItems(context)
-                                isHistoryPageOpen = true
-                            }
+                    if (!isExpandedActive) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .padding(top = 28.dp, bottom = 12.dp)
+                                .height(48.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.History,
-                                contentDescription = "Scan History",
-                                tint = softBlue,
-                                modifier = Modifier.size(24.dp)
+                            Text(
+                                text = when (currentMode) {
+                                    QrMode.Scan -> stringResource(R.string.scan_qr_code)
+                                    QrMode.Generate -> stringResource(R.string.qr_code_generator)
+                                    QrMode.Costume -> stringResource(R.string.costume_qr_code)
+                                },
+                                color = onSurface,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Bold
                             )
-                        }
-                    } else {
-                        Spacer(modifier = Modifier.size(48.dp))
-                    }
-                }
 
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    when (currentMode) {
-                        QrMode.Scan -> {
-                            ScanContent(
-                                softBlue = softBlue,
-                                borderGrey = borderGrey,
-                                textMuted = textMuted,
-                                externalScannedResult = selectedHistoryItem,
-                                onClearExternalScannedResult = { selectedHistoryItem = null },
-                                onNavigateToSecurity = onNavigateToSecurity
-                            )
-                        }
-                        QrMode.Generate -> {
-                            GenerateContent(softBlue = softBlue, borderGrey = borderGrey, textMuted = textMuted)
-                        }
-                        QrMode.Costume -> {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                    modifier = Modifier.padding(horizontal = 24.dp)
+                            if (currentMode == QrMode.Scan) {
+                                IconButton(
+                                    onClick = {
+                                        historyItems = ScanHistoryManager.getHistoryItems(context)
+                                        isHistoryPageOpen = true
+                                    }
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Info,
-                                        contentDescription = null,
-                                        tint = textMuted,
-                                        modifier = Modifier.size(64.dp)
+                                        imageVector = Icons.Outlined.History,
+                                        contentDescription = "Scan History",
+                                        tint = softBlue,
+                                        modifier = Modifier.size(24.dp)
                                     )
-                                    Spacer(modifier = Modifier.height(16.dp))
-                                    Text(
-                                        text = stringResource(R.string.option_currently_unavailable),
-                                        color = textMuted,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        textAlign = TextAlign.Center
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.size(48.dp))
+                            }
+                        }
+                    }
+
+                    val contentBottomModifier = if (currentMode == QrMode.Costume) {
+                        Modifier
+                    } else {
+                        val horizontalPadding = when {
+                            isExpandedActive -> 12.dp
+                            currentMode == QrMode.Generate -> 0.dp
+                            else -> 20.dp
+                        }
+                        Modifier
+                            .padding(horizontal = horizontalPadding)
+                            .navigationBarsPadding()
+                            .padding(
+                                bottom = if (isExpandedActive) 0.dp
+                                else if (useClassicTaskbar) 72.dp
+                                else 156.dp
+                            )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .then(contentBottomModifier),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        modeSaveableStateHolder.SaveableStateProvider(currentMode) {
+                            when (currentMode) {
+                                QrMode.Scan -> {
+                                    ScanContent(
+                                        softBlue = softBlue,
+                                        borderGrey = borderGrey,
+                                        textMuted = textMuted,
+                                        externalScannedResult = selectedHistoryItem,
+                                        onClearExternalScannedResult = { selectedHistoryItem = null },
+                                        onNavigateToSecurity = onNavigateToSecurity
+                                    )
+                                }
+                                QrMode.Generate -> {
+                                    GenerateContent(
+                                        softBlue = softBlue,
+                                        borderGrey = borderGrey,
+                                        textMuted = textMuted,
+                                        isExpandedInput = isExpandedActive,
+                                        onExpandedInputChange = onExpandedInputChange,
+                                        scrollState = generateQrScrollState
+                                    )
+                                }
+                                QrMode.Costume -> {
+                                    CustomQrTypeList(
+                                        softBlue = softBlue,
+                                        textMuted = textMuted,
+                                        onTypeSelected = { onSelectedCustomTypeChange(it) },
+                                        scrollState = customQrScrollState,
+                                        bottomContentPadding = 20.dp
                                     )
                                 }
                             }
@@ -1788,13 +1994,37 @@ fun QrCodeScreen(
                     }
                 }
 
-                // Mode Selection Segmented Bar
-                QrModeSelectionBar(
-                    selectedMode = currentMode,
-                    onSelect = { currentMode = it },
-                    showCostumeTab = showCostumeTab,
-                    modifier = Modifier.padding(vertical = 12.dp)
-                )
+                AnimatedVisibility(
+                    visible = !isExpandedActive && (currentMode == QrMode.Scan || isModeBarVisible),
+                    enter = slideInVertically(
+                        animationSpec = spring(
+                            dampingRatio = 0.85f,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        initialOffsetY = { it }
+                    ) + fadeIn(),
+                    exit = slideOutVertically(
+                        animationSpec = spring(
+                            dampingRatio = 0.85f,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        targetOffsetY = { it }
+                    ) + fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(
+                            start = 20.dp,
+                            end = 20.dp,
+                            bottom = if (useClassicTaskbar) 12.dp else 92.dp
+                        )
+                ) {
+                    QrModeSelectionBar(
+                        selectedMode = currentMode,
+                        onSelect = { onModeChange(it) },
+                        showCostumeTab = showCostumeTab
+                    )
+                }
             }
         }
     }
@@ -1825,7 +2055,7 @@ fun QrModeSelectionBar(
             val colors = SegmentedButtonDefaults.colors(
                 activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                 activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                inactiveContainerColor = Color.Transparent,
+                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
                 inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 activeBorderColor = borderGrey,
                 inactiveBorderColor = borderGrey
@@ -2022,16 +2252,19 @@ fun FullScreenScannerModal(
         }
     }
 
+    val coroutineScope = rememberCoroutineScope()
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let {
-            val scanned = decodeQrFromUri(context, it)
-            if (scanned != null) {
-                onQrCodeScanned(scanned)
-                onClose()
-            } else {
-                Toast.makeText(context, context.getString(R.string.no_qr_found_in_image), Toast.LENGTH_SHORT).show()
+            coroutineScope.launch {
+                val scanned = PdfQrDecoder.decodeQrFromImageUri(context, it)
+                if (scanned != null) {
+                    onQrCodeScanned(scanned)
+                    onClose()
+                } else {
+                    Toast.makeText(context, context.getString(R.string.no_qr_found_in_image), Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -2425,9 +2658,10 @@ fun MultipleQrCodesDialog(
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = stringResource(R.string.cancel))
-            }
+            DismissButton(
+                text = stringResource(R.string.cancel),
+                onClick = onDismiss,
+            )
         }
     )
 }
@@ -2444,9 +2678,9 @@ fun ScanContent(
 ) {
     val cameraPermissionState = rememberPermissionState(Manifest.permission.CAMERA)
 
-    var scannedResult by remember { mutableStateOf("") }
-    var resolvedDestination by remember { mutableStateOf("") }
-    var resolvedSource by remember { mutableStateOf("") }
+    var scannedResult by rememberSaveable { mutableStateOf("") }
+    var resolvedDestination by rememberSaveable { mutableStateOf("") }
+    var resolvedSource by rememberSaveable { mutableStateOf("") }
     var isResolving by remember { mutableStateOf(false) }
     var showFullScreenScanner by remember { mutableStateOf(false) }
 
@@ -2790,12 +3024,20 @@ fun ScanContent(
                             }
                         }
                     } else {
-                        Text(
-                            text = scannedResult,
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp
-                        )
+                        val isResultRtl = remember(scannedResult) { isRtlText(scannedResult) }
+                        val resultDirection = if (isResultRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                        CompositionLocalProvider(LocalLayoutDirection provides resultDirection) {
+                            Text(
+                                text = scannedResult,
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                lineHeight = 22.sp,
+                                style = LocalTextStyle.current.copy(
+                                    textDirection = if (isResultRtl) TextDirection.Rtl else TextDirection.Ltr
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                     
                     Spacer(modifier = Modifier.height(16.dp))
@@ -2907,11 +3149,14 @@ fun ScanContent(
                                 }
                             }
                         } else {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.End,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                            val isResultRtl = remember(scannedResult) { isRtlText(scannedResult) }
+                            val resultDirection = if (isResultRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                            CompositionLocalProvider(LocalLayoutDirection provides resultDirection) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                                 if (isUrl) {
                                     // Upper Row: Check Security Capsule
                                     Row(
@@ -3039,6 +3284,7 @@ fun ScanContent(
                                     }
                                 }
                             }
+                            }
                         }
                     }
 
@@ -3125,21 +3371,39 @@ fun GenerateContent(
     softBlue: Color,
     borderGrey: Color,
     textMuted: Color,
+    isExpandedInput: Boolean = false,
+    onExpandedInputChange: (Boolean) -> Unit = {},
+    scrollState: ScrollState = rememberScrollState(),
 ) {
-    var qrInput by remember { mutableStateOf("") }
+    var qrInput by rememberSaveable { mutableStateOf("") }
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var selectedColor by remember { mutableStateOf(QrColor.BLACK) }
-    var dotsStyle by remember { mutableStateOf(QrDotsStyle.SQUARE) }
-    var markerBorder by remember { mutableStateOf(QrMarkerBorder.SQUARE) }
-    var markerCenter by remember { mutableStateOf(QrMarkerCenter.SQUARE) }
-    var exportFormat by remember { mutableStateOf(QrExportFormat.PNG) }
+    var selectedColor by rememberSaveable { mutableStateOf(QrColor.BLACK) }
+    var dotsStyle by rememberSaveable { mutableStateOf(QrDotsStyle.SQUARE) }
+    var markerBorder by rememberSaveable { mutableStateOf(QrMarkerBorder.SQUARE) }
+    var markerCenter by rememberSaveable { mutableStateOf(QrMarkerCenter.SQUARE) }
+    var exportFormat by rememberSaveable { mutableStateOf(QrExportFormat.PNG) }
     var showFormatDialog by remember { mutableStateOf(false) }
-    var showColorPanel by remember { mutableStateOf(false) }
-    var showStylePanel by remember { mutableStateOf(false) }
+    var showColorPanel by rememberSaveable { mutableStateOf(false) }
+    var showStylePanel by rememberSaveable { mutableStateOf(false) }
 
     val keyboardController = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val systemDirection = LocalLayoutDirection.current
+    val isRtlInput = remember(qrInput) { isRtlText(qrInput) }
+    val inputLayoutDirection = if (qrInput.isNotEmpty()) {
+        if (isRtlInput) LayoutDirection.Rtl else LayoutDirection.Ltr
+    } else {
+        systemDirection
+    }
+    val inputTextDirection = if (qrInput.isNotEmpty()) {
+        if (isRtlInput) TextDirection.Rtl else TextDirection.Ltr
+    } else {
+        TextDirection.Content
+    }
 
     LaunchedEffect(qrInput, selectedColor, dotsStyle, markerBorder, markerCenter) {
         val trimmed = qrInput.trim()
@@ -3157,69 +3421,200 @@ fun GenerateContent(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        // Text Input Field
-        OutlinedTextField(
-            value = qrInput,
-            onValueChange = { qrInput = it },
-            label = { Text(text = stringResource(R.string.generate_qr_for)) },
-            placeholder = { Text(text = stringResource(R.string.enter_text_or_url)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                imeAction = ImeAction.Done,
-            ),
-            keyboardActions = KeyboardActions(
-                onDone = { keyboardController?.hide() },
-            ),
-            trailingIcon = {
-                if (qrInput.isNotEmpty()) {
-                    IconButton(onClick = { qrInput = "" }) {
-                        Icon(
-                            imageVector = Icons.Default.Clear,
-                            contentDescription = "Clear",
-                            tint = softBlue,
-                        )
-                    }
-                } else {
-                    IconButton(
-                        onClick = {
-                            val pasted = clipboardManager.getText()?.text
-                            if (!pasted.isNullOrBlank()) qrInput = pasted
+    if (isExpandedInput) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .padding(vertical = 8.dp),
+        ) {
+            CompositionLocalProvider(LocalLayoutDirection provides inputLayoutDirection) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (qrInput.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                qrInput = ""
+                                showColorPanel = false
+                                showStylePanel = false
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Clear,
+                                contentDescription = "Clear",
+                                tint = softBlue,
+                            )
                         }
-                    ) {
+                    } else {
+                        IconButton(
+                            onClick = {
+                                val pasted = clipboardManager.getText()?.text
+                                if (!pasted.isNullOrBlank()) qrInput = pasted
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentPaste,
+                                contentDescription = "Paste",
+                                tint = softBlue,
+                            )
+                        }
+                    }
+                    IconButton(onClick = { onExpandedInputChange(false) }) {
                         Icon(
-                            imageVector = Icons.Outlined.ContentPaste,
-                            contentDescription = "Paste",
+                            imageVector = Icons.Outlined.CloseFullscreen,
+                            contentDescription = "Collapse",
                             tint = softBlue,
                         )
                     }
                 }
-            },
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = softBlue,
-                unfocusedBorderColor = borderGrey,
-                focusedLabelColor = Color.White,
-                unfocusedLabelColor = Color.White.copy(alpha = 0.8f),
-                focusedPlaceholderColor = Color.White.copy(alpha = 0.6f),
-                unfocusedPlaceholderColor = Color.White.copy(alpha = 0.6f),
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
-                cursorColor = softBlue,
-                focusedContainerColor = Color.Transparent,
-                unfocusedContainerColor = Color.Transparent,
-            ),
-            shape = RoundedCornerShape(50),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-        )
+
+                OutlinedTextField(
+                    value = qrInput,
+                    onValueChange = { qrInput = it },
+                    placeholder = { Text(text = stringResource(R.string.enter_text_or_url)) },
+                    singleLine = false,
+                    textStyle = LocalTextStyle.current.copy(textDirection = inputTextDirection),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = softBlue,
+                        unfocusedBorderColor = borderGrey,
+                        focusedPlaceholderColor = textMuted,
+                        unfocusedPlaceholderColor = textMuted,
+                        focusedTextColor = onSurface,
+                        unfocusedTextColor = onSurface,
+                        cursorColor = softBlue,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
+            }
+        }
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        // Text Input Field
+        CompositionLocalProvider(LocalLayoutDirection provides inputLayoutDirection) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+            ) {
+                val effectiveTextStyle = LocalTextStyle.current.copy(textDirection = inputTextDirection)
+                // Reserve start padding (16.dp) + trailing icon slot (~52.dp) to match OutlinedTextField wrapping width.
+                val availableTextWidthPx = remember(maxWidth, density) {
+                    with(density) { (maxWidth - 68.dp).toPx().toInt().coerceAtLeast(1) }
+                }
+                val lineCount = remember(qrInput, effectiveTextStyle, availableTextWidthPx) {
+                    if (qrInput.isEmpty()) {
+                        0
+                    } else {
+                        textMeasurer.measure(
+                            text = qrInput,
+                            style = effectiveTextStyle,
+                            constraints = Constraints(maxWidth = availableTextWidthPx),
+                        ).lineCount
+                    }
+                }
+                val showExpandButton = lineCount >= 3
+
+                OutlinedTextField(
+                    value = qrInput,
+                    onValueChange = { qrInput = it },
+                    label = { Text(text = stringResource(R.string.generate_qr_for)) },
+                    placeholder = { Text(text = stringResource(R.string.enter_text_or_url)) },
+                    singleLine = false,
+                    minLines = 1,
+                    maxLines = 3,
+                    textStyle = effectiveTextStyle,
+                    trailingIcon = {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        ) {
+                            if (showExpandButton) {
+                                IconButton(
+                                    onClick = { onExpandedInputChange(true) },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.OpenInFull,
+                                        contentDescription = "Expand",
+                                        tint = softBlue,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            if (qrInput.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        qrInput = ""
+                                        showColorPanel = false
+                                        showStylePanel = false
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Clear,
+                                        contentDescription = "Clear",
+                                        tint = softBlue,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = {
+                                        val pasted = clipboardManager.getText()?.text
+                                        if (!pasted.isNullOrBlank()) qrInput = pasted
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ContentPaste,
+                                        contentDescription = "Paste",
+                                        tint = softBlue,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = softBlue,
+                        unfocusedBorderColor = borderGrey,
+                        focusedLabelColor = softBlue,
+                        unfocusedLabelColor = textMuted,
+                        focusedPlaceholderColor = textMuted,
+                        unfocusedPlaceholderColor = textMuted,
+                        focusedTextColor = onSurface,
+                        unfocusedTextColor = onSurface,
+                        cursorColor = softBlue,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                    ),
+                    shape = RoundedCornerShape(28.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(20.dp))
 
@@ -3284,7 +3679,8 @@ fun GenerateContent(
         ) {
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth(0.95f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
                     .padding(top = 16.dp),
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -3328,9 +3724,11 @@ fun GenerateContent(
                         }
                     }
 
-                    // Color Palette Row (Matches Image 1)
+                    // Color Palette Row (Horizontally scrollable)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         QrColor.entries.forEach { col ->
@@ -3353,7 +3751,8 @@ fun GenerateContent(
         ) {
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth(0.95f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
                     .padding(top = 16.dp),
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -3406,7 +3805,9 @@ fun GenerateContent(
                             fontWeight = FontWeight.SemiBold
                         )
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             QrDotsStyle.entries.forEach { style ->
@@ -3429,7 +3830,9 @@ fun GenerateContent(
                             fontWeight = FontWeight.SemiBold
                         )
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             QrMarkerBorder.entries.forEach { border ->
@@ -3452,7 +3855,9 @@ fun GenerateContent(
                             fontWeight = FontWeight.SemiBold
                         )
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             QrMarkerCenter.entries.forEach { center ->
@@ -3475,24 +3880,40 @@ fun GenerateContent(
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(
                 modifier = Modifier
+                    .padding(horizontal = 20.dp)
                     .fillMaxWidth(0.9f)
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // 1. Save QR Button (On the LEFT)
+                val saveCoroutineScope = rememberCoroutineScope()
                 Button(
                     onClick = {
-                        if (qrBitmap != null) {
-                            val highRes = QrGenerator.generate(
-                                text = qrInput.trim(),
-                                size = 1024,
-                                color = selectedColor,
-                                dotsStyle = dotsStyle,
-                                markerBorder = markerBorder,
-                                markerCenter = markerCenter
-                            ) ?: qrBitmap!!
-                            QrGenerator.saveQr(context, highRes, exportFormat)
+                        val currentBitmap = qrBitmap
+                        if (currentBitmap != null) {
+                            saveCoroutineScope.launch {
+                                val highRes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    QrGenerator.generate(
+                                        text = qrInput.trim(),
+                                        size = 1024,
+                                        color = selectedColor,
+                                        dotsStyle = dotsStyle,
+                                        markerBorder = markerBorder,
+                                        markerCenter = markerCenter
+                                    )
+                                } ?: currentBitmap
+                                QrGenerator.saveQr(
+                                    context = context,
+                                    bitmap = highRes,
+                                    format = exportFormat,
+                                    text = qrInput.trim(),
+                                    color = selectedColor,
+                                    dotsStyle = dotsStyle,
+                                    markerBorder = markerBorder,
+                                    markerCenter = markerCenter
+                                )
+                            }
                         }
                     },
                     enabled = qrBitmap != null,
@@ -3621,9 +4042,10 @@ fun FormatSelectionDialog(
     AlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {
-            TextButton(onClick = onDismissRequest) {
-                Text(text = stringResource(R.string.done), color = softBlue, fontWeight = FontWeight.Bold)
-            }
+            ConfirmButton(
+                text = stringResource(R.string.done),
+                onClick = onDismissRequest,
+            )
         },
         title = {
             Text(
@@ -3634,7 +4056,10 @@ fun FormatSelectionDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 QrExportFormat.entries.forEach { format ->
@@ -3642,20 +4067,26 @@ fun FormatSelectionDialog(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(CircleShape)
                             .clickable { onFormatSelected(format) },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = CircleShape,
                         color = if (isSelected) softBlue.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = if (format == QrExportFormat.PDF) PictureAsPdf else Icons.Outlined.Image,
+                                imageVector = when (format) {
+                                    QrExportFormat.PDF -> PictureAsPdf
+                                    QrExportFormat.SVG -> Icons.Outlined.Code
+                                    QrExportFormat.TXT -> Icons.Outlined.Description
+                                    else -> Icons.Outlined.Image
+                                },
                                 contentDescription = null,
-                                tint = if (isSelected) softBlue else Color.White.copy(alpha = 0.8f),
+                                tint = if (isSelected) softBlue else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
                                 modifier = Modifier.size(24.dp)
                             )
                             Spacer(modifier = Modifier.width(14.dp))
@@ -3665,12 +4096,12 @@ fun FormatSelectionDialog(
                                         text = format.label,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 15.sp,
-                                        color = Color.White
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                     if (format == QrExportFormat.PNG) {
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Surface(
-                                            shape = RoundedCornerShape(4.dp),
+                                            shape = CircleShape,
                                             color = softBlue.copy(alpha = 0.25f)
                                         ) {
                                             Text(
@@ -3678,7 +4109,7 @@ fun FormatSelectionDialog(
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = softBlue,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                             )
                                         }
                                     }
@@ -3688,10 +4119,13 @@ fun FormatSelectionDialog(
                                         QrExportFormat.PNG -> stringResource(R.string.format_png_desc)
                                         QrExportFormat.JPG -> stringResource(R.string.format_jpg_desc)
                                         QrExportFormat.WEBP -> stringResource(R.string.format_webp_desc)
+                                        QrExportFormat.BMP -> stringResource(R.string.format_bmp_desc)
+                                        QrExportFormat.SVG -> stringResource(R.string.format_svg_desc)
                                         QrExportFormat.PDF -> stringResource(R.string.format_pdf_desc)
+                                        QrExportFormat.TXT -> stringResource(R.string.format_txt_desc)
                                     },
                                     fontSize = 12.sp,
-                                    color = Color.White.copy(alpha = 0.65f)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             RadioButton(
@@ -3699,7 +4133,7 @@ fun FormatSelectionDialog(
                                 onClick = { onFormatSelected(format) },
                                 colors = RadioButtonDefaults.colors(
                                     selectedColor = softBlue,
-                                    unselectedColor = Color.White.copy(alpha = 0.4f)
+                                    unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                                 )
                             )
                         }
@@ -3818,6 +4252,77 @@ fun DotsPreview(style: QrDotsStyle, tint: Color, modifier: Modifier = Modifier) 
                     }
                 }
             }
+            QrDotsStyle.DIAMOND -> {
+                val stepX = w / 4f
+                val stepY = h / 4f
+                val half = stepX * 0.45f
+                for (r in 0..2) {
+                    for (c in 0..2) {
+                        if ((r + c) % 2 == 0 || (r == 1 && c == 2)) {
+                            val cx = (c + 0.9f) * stepX
+                            val cy = (r + 0.9f) * stepY
+                            val path = Path().apply {
+                                moveTo(cx, cy - half)
+                                lineTo(cx + half, cy)
+                                lineTo(cx, cy + half)
+                                lineTo(cx - half, cy)
+                                close()
+                            }
+                            drawPath(path = path, color = tint)
+                        }
+                    }
+                }
+            }
+            QrDotsStyle.LEAF -> {
+                val stepX = w / 4f
+                val stepY = h / 4f
+                val boxSize = stepX * 0.85f
+                val corner = boxSize * 0.45f
+                for (r in 0..2) {
+                    for (c in 0..2) {
+                        if ((r + c) % 2 == 0 || (r == 1 && c == 2)) {
+                            val left = c * stepX + stepX * 0.5f
+                            val top = r * stepY + stepY * 0.5f
+                            val right = left + boxSize
+                            val bottom = top + boxSize
+                            val path = Path().apply {
+                                moveTo(left + corner, top)
+                                lineTo(right, top)
+                                lineTo(right, bottom - corner)
+                                quadraticTo(right, bottom, right - corner, bottom)
+                                lineTo(left, bottom)
+                                lineTo(left, top + corner)
+                                quadraticTo(left, top, left + corner, top)
+                                close()
+                            }
+                            drawPath(path = path, color = tint)
+                        }
+                    }
+                }
+            }
+            QrDotsStyle.BARS -> {
+                val stepY = h / 4f
+                val barH = stepY * 0.72f
+                val cr = androidx.compose.ui.geometry.CornerRadius(barH / 2f, barH / 2f)
+                drawRoundRect(
+                    color = tint,
+                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.12f, stepY * 0.5f),
+                    size = androidx.compose.ui.geometry.Size(w * 0.76f, barH),
+                    cornerRadius = cr
+                )
+                drawRoundRect(
+                    color = tint,
+                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.12f, stepY * 1.5f),
+                    size = androidx.compose.ui.geometry.Size(w * 0.45f, barH),
+                    cornerRadius = cr
+                )
+                drawRoundRect(
+                    color = tint,
+                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.35f, stepY * 2.5f),
+                    size = androidx.compose.ui.geometry.Size(w * 0.53f, barH),
+                    cornerRadius = cr
+                )
+            }
         }
     }
 }
@@ -3845,6 +4350,51 @@ fun MarkerBorderPreview(border: QrMarkerBorder, tint: Color, modifier: Modifier 
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner, corner),
                     style = Stroke(width = stroke)
                 )
+            }
+            QrMarkerBorder.CIRCLE -> {
+                drawCircle(
+                    color = tint,
+                    radius = (size.width - stroke) / 2f,
+                    center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f),
+                    style = Stroke(width = stroke)
+                )
+            }
+            QrMarkerBorder.LEAF -> {
+                val corner = size.width * 0.38f
+                val left = pad
+                val top = pad
+                val right = size.width - pad
+                val bottom = size.height - pad
+                val path = Path().apply {
+                    moveTo(left + corner, top)
+                    lineTo(right, top)
+                    lineTo(right, bottom - corner)
+                    quadraticTo(right, bottom, right - corner, bottom)
+                    lineTo(left, bottom)
+                    lineTo(left, top + corner)
+                    quadraticTo(left, top, left + corner, top)
+                    close()
+                }
+                drawPath(path = path, color = tint, style = Stroke(width = stroke))
+            }
+            QrMarkerBorder.OCTAGON -> {
+                val cut = size.width * 0.24f
+                val left = pad
+                val top = pad
+                val right = size.width - pad
+                val bottom = size.height - pad
+                val path = Path().apply {
+                    moveTo(left + cut, top)
+                    lineTo(right - cut, top)
+                    lineTo(right, top + cut)
+                    lineTo(right, bottom - cut)
+                    lineTo(right - cut, bottom)
+                    lineTo(left + cut, bottom)
+                    lineTo(left, bottom - cut)
+                    lineTo(left, top + cut)
+                    close()
+                }
+                drawPath(path = path, color = tint, style = Stroke(width = stroke))
             }
         }
     }
@@ -3879,6 +4429,48 @@ fun MarkerCenterPreview(center: QrMarkerCenter, tint: Color, modifier: Modifier 
                     radius = radius,
                     center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
                 )
+            }
+            QrMarkerCenter.ROUNDED -> {
+                val centerSize = size.width * 0.40f
+                val centerOffset = (size.width - centerSize) / 2f
+                val cr = centerSize * 0.32f
+                drawRoundRect(
+                    color = tint,
+                    topLeft = androidx.compose.ui.geometry.Offset(centerOffset, centerOffset),
+                    size = androidx.compose.ui.geometry.Size(centerSize, centerSize),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(cr, cr)
+                )
+            }
+            QrMarkerCenter.DIAMOND -> {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val half = size.width * 0.23f
+                val path = Path().apply {
+                    moveTo(cx, cy - half)
+                    lineTo(cx + half, cy)
+                    lineTo(cx, cy + half)
+                    lineTo(cx - half, cy)
+                    close()
+                }
+                drawPath(path = path, color = tint)
+            }
+            QrMarkerCenter.STAR -> {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val outerR = size.width * 0.24f
+                val innerR = size.width * 0.10f
+                val path = Path().apply {
+                    moveTo(cx, cy - outerR)
+                    lineTo(cx + innerR, cy - innerR)
+                    lineTo(cx + outerR, cy)
+                    lineTo(cx + innerR, cy + innerR)
+                    lineTo(cx, cy + outerR)
+                    lineTo(cx - innerR, cy + innerR)
+                    lineTo(cx - outerR, cy)
+                    lineTo(cx - innerR, cy - innerR)
+                    close()
+                }
+                drawPath(path = path, color = tint)
             }
         }
     }

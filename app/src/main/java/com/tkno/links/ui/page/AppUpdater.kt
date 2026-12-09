@@ -1,70 +1,116 @@
 package com.tkno.links.ui.page
 
-import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.tkno.links.util.PreferenceUtil
 import com.tkno.links.util.UpdateNotificationHelper
 import com.tkno.links.util.UpdateUtil
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 
-/**
- * Background composable that checks for updates on launch (if auto-update is enabled)
- * and sends a system notification when a new version is found.
- */
 @Composable
-fun AppUpdater(isAutoUpdateEnabled: Boolean) {
+fun AppUpdater() {
     val context = LocalContext.current
+    var showUpdateDialog by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var release by remember { mutableStateOf(UpdateUtil.Release()) }
+    val activeUpdateState by UpdateUtil.activeUpdateState.collectAsState()
 
-    val prefs = remember { context.getSharedPreferences("links_prefs", Context.MODE_PRIVATE) }
-    val updateChannel = prefs.getInt("update_channel", 0) // 0: Stable, 1: Beta/Preview
-    val includePrerelease = updateChannel == 1
-
-    LaunchedEffect(isAutoUpdateEnabled, updateChannel) {
-        if (!isAutoUpdateEnabled) return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val foundRelease = UpdateUtil.checkForUpdate(context, includePrerelease = includePrerelease)
-                if (foundRelease != null) {
-                    val releaseTag = foundRelease.tagName ?: foundRelease.name ?: ""
-                    val lastDownloadedTag = prefs.getString("last_downloaded_update_tag", null)
-
-                    if (releaseTag.isNotEmpty() && releaseTag == lastDownloadedTag) {
-                        return@runCatching
-                    }
-
-                    UpdateNotificationHelper.createNotificationChannel(context)
-                    var lastNotifiedPercent = -1
-
-                    UpdateUtil.downloadApk(context, foundRelease).collect { status ->
-                        when (status) {
-                            is UpdateUtil.DownloadStatus.Progress -> {
-                                if (status.percent - lastNotifiedPercent >= 5 || status.percent == 0 || status.percent == 100) {
-                                    lastNotifiedPercent = status.percent
-                                    UpdateNotificationHelper.showDownloadProgressNotification(
-                                        context,
-                                        foundRelease,
-                                        status.percent
-                                    )
-                                }
-                            }
-                            is UpdateUtil.DownloadStatus.Finished -> {
-                                if (releaseTag.isNotEmpty()) {
-                                    prefs.edit().putString("last_downloaded_update_tag", releaseTag).apply()
-                                }
-                                UpdateNotificationHelper.showDownloadCompletedNotification(
-                                    context,
-                                    foundRelease
-                                )
-                            }
-                            else -> {}
-                        }
-                    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching { UpdateUtil.deleteOutdatedApk(context) }
                 }
-            }.onFailure { it.printStackTrace() }
+                if (
+                    !PreferenceUtil.isNetworkAvailableForDownload(context) ||
+                        (!PreferenceUtil.isAutoUpdateEnabled(context) &&
+                            !PreferenceUtil.isUpdateBellEnabled(context))
+                ) {
+                    return@LifecycleEventObserver
+                }
+
+                if (!PreferenceUtil.isAppUpdateCheckDue(context)) {
+                    return@LifecycleEventObserver
+                }
+
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        val updateResult = UpdateUtil.checkForUpdate(context)
+                        PreferenceUtil.recordAppUpdateCheckTime(context)
+                        updateResult?.let {
+                            release = it
+                            if (PreferenceUtil.isAutoUpdateEnabled(context)) {
+                                UpdateUtil.downloadApk(context = context, release = it)
+                                    .collect { downloadStatus ->
+                                        when (downloadStatus) {
+                                            is UpdateUtil.DownloadStatus.Progress -> {
+                                                UpdateNotificationHelper
+                                                    .showUpdateDownloadProgressNotification(
+                                                        context = context,
+                                                        progress = downloadStatus.percent,
+                                                        releaseName = (it.name ?: it.tagName).toString(),
+                                                    )
+                                            }
+                                            is UpdateUtil.DownloadStatus.Finished -> {
+                                                UpdateNotificationHelper.showUpdateReadyNotification(
+                                                    context = context,
+                                                    releaseName = (it.name ?: it.tagName).toString(),
+                                                    apkPath = downloadStatus.file.absolutePath,
+                                                )
+                                            }
+                                            else -> {}
+                                        }
+                                    }
+                            } else if (PreferenceUtil.isUpdateBellEnabled(context)) {
+                                UpdateNotificationHelper.showUpdateNotification(
+                                    context = context,
+                                    releaseName = (it.name ?: it.tagName).toString(),
+                                )
+                            } else {
+                                showUpdateDialog = true
+                            }
+                        }
+                    }.onFailure { it.printStackTrace() }
+                }
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (showUpdateDialog) {
+        val releaseKey = remember(release) { UpdateUtil.getReleaseKey(release) }
+        LaunchedEffect(release) { UpdateUtil.refreshUpdateState(release) }
+        val dialogDownloadStatus =
+            if (activeUpdateState.releaseKey == releaseKey) activeUpdateState.status
+            else UpdateUtil.DownloadStatus.NotYet
+
+        UpdateDialogImpl(
+            onDismissRequest = { showUpdateDialog = false },
+            title = (release.name ?: release.tagName).toString(),
+            onConfirmUpdate = {
+                UpdateUtil.startUpdateDownload(context = context, release = release)
+            },
+            releaseNote = release.body ?: "",
+            downloadStatus = dialogDownloadStatus,
+            releaseUrl =
+                release.htmlUrl
+                    ?: "https://github.com/hamzabellouch/links/releases/tag/${release.tagName ?: release.name}",
+            customDir = UpdateUtil.getEffectiveUpdateDirectory(context).absolutePath,
+        )
     }
 }
-

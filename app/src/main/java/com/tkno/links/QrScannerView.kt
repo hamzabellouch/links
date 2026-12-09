@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.google.zxing.*
+import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import java.util.EnumMap
 import java.util.concurrent.Executors
@@ -46,6 +47,7 @@ fun QrScannerView(
     var cameraState by remember { mutableStateOf<Camera?>(null) }
     var cameraProviderState by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var currentBoundLensFacing by remember { mutableIntStateOf(-1) }
+    var isDisposed by remember { mutableStateOf(false) }
 
     var viewWidth by remember { mutableIntStateOf(0) }
     var viewHeight by remember { mutableIntStateOf(0) }
@@ -72,6 +74,8 @@ fun QrScannerView(
 
     DisposableEffect(Unit) {
         onDispose {
+            isDisposed = true
+            mainHandler.removeCallbacksAndMessages(null)
             try {
                 cameraControl?.enableTorch(false)
             } catch (e: Exception) {
@@ -146,6 +150,11 @@ fun QrScannerView(
 
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
             cameraProviderFuture.addListener({
+                if (isDisposed || cameraExecutor.isShutdown) return@addListener
+                if (lifecycleOwner.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.DESTROYED) {
+                    return@addListener
+                }
+
                 val cameraProvider = cameraProviderFuture.get()
                 cameraProviderState = cameraProvider
 
@@ -165,6 +174,7 @@ fun QrScannerView(
                         getViewHeight = { viewHeight }
                     ) { result, box ->
                         mainHandler.post {
+                            if (isDisposed) return@post
                             val now = System.currentTimeMillis()
                             if (result != lastScannedText || now - lastScanTime > 3000) {
                                 lastScannedText = result
@@ -199,6 +209,7 @@ fun QrScannerView(
         },
         update = { previewView ->
             val cameraProvider = cameraProviderState ?: return@AndroidView
+            if (isDisposed || cameraExecutor.isShutdown) return@AndroidView
 
             if (currentBoundLensFacing != cameraLensFacing) {
                 val preview = Preview.Builder().build().apply {
@@ -217,6 +228,7 @@ fun QrScannerView(
                         getViewHeight = { viewHeight }
                     ) { result, box ->
                         mainHandler.post {
+                            if (isDisposed) return@post
                             val now = System.currentTimeMillis()
                             if (result != lastScannedText || now - lastScanTime > 3000) {
                                 lastScannedText = result
@@ -261,7 +273,22 @@ private class QrCodeAnalyzer(
 
     private val reader = MultiFormatReader().apply {
         val hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java)
-        hints[DecodeHintType.POSSIBLE_FORMATS] = listOf(BarcodeFormat.QR_CODE)
+        hints[DecodeHintType.POSSIBLE_FORMATS] = listOf(
+            BarcodeFormat.QR_CODE,
+            BarcodeFormat.AZTEC,
+            BarcodeFormat.DATA_MATRIX,
+            BarcodeFormat.PDF_417,
+            BarcodeFormat.EAN_8,
+            BarcodeFormat.EAN_13,
+            BarcodeFormat.UPC_A,
+            BarcodeFormat.UPC_E,
+            BarcodeFormat.CODE_39,
+            BarcodeFormat.CODE_93,
+            BarcodeFormat.CODE_128,
+            BarcodeFormat.ITF,
+            BarcodeFormat.CODABAR
+        )
+        hints[DecodeHintType.TRY_HARDER] = java.lang.Boolean.TRUE
         hints[DecodeHintType.CHARACTER_SET] = "UTF-8"
         setHints(hints)
     }
@@ -279,6 +306,7 @@ private class QrCodeAnalyzer(
 
         val imgWidth = image.width
         val imgHeight = image.height
+        val rowStride = planes[0].rowStride
         val rotation = image.imageInfo.rotationDegrees
 
         val viewW = getViewWidth().toFloat()
@@ -286,19 +314,44 @@ private class QrCodeAnalyzer(
 
         // Full frame luminance source - enables detecting QR codes anywhere on the entire screen
         val source = PlanarYUVLuminanceSource(
-            data, imgWidth, imgHeight,
+            data, rowStride, imgHeight,
             0, 0, imgWidth, imgHeight,
             false
         )
 
-        val bitmap = BinaryBitmap(HybridBinarizer(source))
+        var usedRotated = false
+        var result: Result? = null
 
         try {
-            val result = reader.decodeWithState(bitmap)
-            val text = result.text
-            if (!text.isNullOrEmpty()) {
+            result = tryDecode(BinaryBitmap(HybridBinarizer(source)))
+                ?: tryDecode(BinaryBitmap(GlobalHistogramBinarizer(source)))
+
+            if (result == null) {
+                val rotatedData = rotateYuv90(data, imgWidth, imgHeight, rowStride)
+                val rotatedSource = PlanarYUVLuminanceSource(
+                    rotatedData, imgHeight, imgWidth,
+                    0, 0, imgHeight, imgWidth,
+                    false
+                )
+                result = tryDecode(BinaryBitmap(GlobalHistogramBinarizer(rotatedSource)))
+                    ?: tryDecode(BinaryBitmap(HybridBinarizer(rotatedSource)))
+                if (result != null) {
+                    usedRotated = true
+                }
+            }
+
+            val finalResult = result
+            val text = finalResult?.text
+            if (finalResult != null && !text.isNullOrEmpty()) {
+                val mappedPoints = if (usedRotated) {
+                    finalResult.resultPoints?.map { p ->
+                        ResultPoint(p.y, (imgHeight - 1 - p.x).coerceIn(0f, (imgHeight - 1).toFloat()))
+                    }?.toTypedArray()
+                } else {
+                    finalResult.resultPoints
+                }
                 val box = computeScreenQrBox(
-                    points = result.resultPoints,
+                    points = mappedPoints,
                     imgWidth = imgWidth,
                     imgHeight = imgHeight,
                     rotation = rotation,
@@ -308,14 +361,37 @@ private class QrCodeAnalyzer(
                 )
                 onQrCodeDetected(text, box)
             }
-        } catch (e: ReaderException) {
-            // No QR code detected in current frame
         } catch (e: Exception) {
             Log.e("QrScannerView", "Frame analysis error", e)
         } finally {
             reader.reset()
             image.close()
         }
+    }
+
+    private fun tryDecode(binaryBitmap: BinaryBitmap): Result? {
+        return try {
+            reader.decodeWithState(binaryBitmap)
+        } catch (_: ReaderException) {
+            null
+        } finally {
+            reader.reset()
+        }
+    }
+
+    private fun rotateYuv90(data: ByteArray, width: Int, height: Int, rowStride: Int): ByteArray {
+        val rotated = ByteArray(width * height)
+        for (y in 0 until height) {
+            val rowOffset = y * rowStride
+            val destCol = height - 1 - y
+            for (x in 0 until width) {
+                val srcIndex = rowOffset + x
+                if (srcIndex < data.size) {
+                    rotated[x * height + destCol] = data[srcIndex]
+                }
+            }
+        }
+        return rotated
     }
 
     private fun computeScreenQrBox(
